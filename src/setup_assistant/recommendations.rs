@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use super::FindingType;
+use crate::telemetry::GameSource;
 
 /// Categories of car setup parameters that can be adjusted.
 ///
@@ -48,6 +49,833 @@ impl std::fmt::Display for SetupCategory {
     }
 }
 
+/// A game-agnostic setup parameter.
+///
+/// Recommendations are written once against these concepts. A [`SetupProfile`]
+/// then translates each parameter into the name used by a specific game's
+/// garage screen, or drops it when the game doesn't expose that adjustment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SetupParameter {
+    FrontAntiRollBar,
+    RearAntiRollBar,
+    AntiRollBars,
+    FrontSprings,
+    RearSprings,
+    Springs,
+    /// Heave / third springs (prototypes only)
+    HeaveSprings,
+    FrontRideHeight,
+    RearRideHeight,
+    RideHeight,
+    /// Bump stops (ACC) / packers (LMU)
+    BumpStops,
+    FrontSlowBump,
+    RearSlowBump,
+    FrontSlowRebound,
+    RearSlowRebound,
+    RearFastBump,
+    FastBump,
+    FrontToe,
+    Toe,
+    FrontCamber,
+    RearCamber,
+    BrakeBias,
+    /// Dynamic brake bias shift as pedal pressure is released (LMU Hypercars)
+    BrakeMigration,
+    BrakePressure,
+    BrakeDucts,
+    DiffPreload,
+    /// On-power differential locking (clutch-pack power ramp)
+    DiffPowerLock,
+    /// Front downforce device (splitter / front wing)
+    FrontAero,
+    RearWing,
+    TractionControl,
+}
+
+impl SetupParameter {
+    /// The setup category this parameter belongs to.
+    pub fn category(self) -> SetupCategory {
+        use SetupParameter as P;
+        match self {
+            P::FrontAntiRollBar | P::RearAntiRollBar | P::AntiRollBars => {
+                SetupCategory::AntiRollBar
+            }
+            P::FrontSprings
+            | P::RearSprings
+            | P::Springs
+            | P::HeaveSprings
+            | P::RideHeight
+            | P::BumpStops => SetupCategory::Suspension,
+            P::FrontRideHeight | P::RearRideHeight | P::FrontAero | P::RearWing => {
+                SetupCategory::Aerodynamics
+            }
+            P::FrontSlowBump
+            | P::RearSlowBump
+            | P::FrontSlowRebound
+            | P::RearSlowRebound
+            | P::RearFastBump
+            | P::FastBump => SetupCategory::Dampers,
+            P::FrontToe | P::Toe | P::FrontCamber | P::RearCamber => SetupCategory::Alignment,
+            P::BrakeBias | P::BrakeMigration | P::BrakePressure => SetupCategory::Brakes,
+            P::BrakeDucts => SetupCategory::TireManagement,
+            P::DiffPreload | P::DiffPowerLock => SetupCategory::Drivetrain,
+            P::TractionControl => SetupCategory::Electronics,
+        }
+    }
+
+    /// Default display name, used when a game doesn't override it.
+    fn generic_name(self) -> &'static str {
+        use SetupParameter as P;
+        match self {
+            P::FrontAntiRollBar => "Front Antirollbar",
+            P::RearAntiRollBar => "Rear Antirollbar",
+            P::AntiRollBars => "Antirollbars",
+            P::FrontSprings => "Front Springs",
+            P::RearSprings => "Rear Springs",
+            P::Springs => "Springs",
+            P::HeaveSprings => "Heave Springs",
+            P::FrontRideHeight => "Front Ride Height",
+            P::RearRideHeight => "Rear Ride Height",
+            P::RideHeight => "Ride Height",
+            P::BumpStops => "Bump Stops",
+            P::FrontSlowBump => "Front Slow Bump",
+            P::RearSlowBump => "Rear Slow Bump",
+            P::FrontSlowRebound => "Front Slow Rebound",
+            P::RearSlowRebound => "Rear Slow Rebound",
+            P::RearFastBump => "Rear Fast Bump",
+            P::FastBump => "Fast Bump",
+            P::FrontToe => "Front Toe",
+            P::Toe => "Toe",
+            P::FrontCamber => "Front Camber",
+            P::RearCamber => "Rear Camber",
+            P::BrakeBias => "Brake Bias",
+            P::BrakeMigration => "Brake Migration",
+            P::BrakePressure => "Brake Pressure",
+            P::BrakeDucts => "Brake Ducts",
+            P::DiffPreload => "Differential Preload",
+            P::DiffPowerLock => "Differential Locking",
+            P::FrontAero => "Splitter / Front Wing",
+            P::RearWing => "Rear Wing",
+            P::TractionControl => "Traction Control",
+        }
+    }
+}
+
+/// Game-specific vocabulary and availability for setup parameters.
+///
+/// The handling advice (which direction to move a setting) is shared between
+/// games; what differs is what each garage calls the setting, how it is
+/// displayed, and whether it is adjustable at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SetupProfile {
+    /// Generic naming (used for iRacing, whose setup options vary per car,
+    /// and before the game is known)
+    #[default]
+    Generic,
+    /// Assetto Corsa Competizione (GT3/GT4)
+    Acc,
+    /// Le Mans Ultimate (Hypercar, LMP2, LMP3, LMGT3)
+    Lmu,
+}
+
+impl From<GameSource> for SetupProfile {
+    fn from(game: GameSource) -> Self {
+        match game {
+            GameSource::ACC => SetupProfile::Acc,
+            GameSource::LMU => SetupProfile::Lmu,
+            GameSource::IRacing => SetupProfile::Generic,
+        }
+    }
+}
+
+impl std::fmt::Display for SetupProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SetupProfile::Generic => write!(f, "Generic"),
+            SetupProfile::Acc => write!(f, "ACC"),
+            SetupProfile::Lmu => write!(f, "LMU"),
+        }
+    }
+}
+
+/// How a game presents a setup parameter.
+struct ParameterLabel {
+    name: &'static str,
+    /// Game-specific hint appended to the recommendation description
+    note: Option<&'static str>,
+}
+
+const fn label(name: &'static str) -> Option<ParameterLabel> {
+    Some(ParameterLabel { name, note: None })
+}
+
+const fn label_with_note(name: &'static str, note: &'static str) -> Option<ParameterLabel> {
+    Some(ParameterLabel {
+        name,
+        note: Some(note),
+    })
+}
+
+impl SetupProfile {
+    /// Translate a parameter into this game's garage vocabulary.
+    ///
+    /// Returns `None` when the game doesn't let the driver adjust it.
+    fn label(self, parameter: SetupParameter) -> Option<ParameterLabel> {
+        use SetupParameter as P;
+        use SetupProfile::{Acc, Lmu};
+        match (self, parameter) {
+            // ACC: GT3/GT4 cars have no heave springs or brake migration, and
+            // the differential only exposes preload (locking is homologated).
+            (Acc, P::HeaveSprings | P::BrakeMigration | P::DiffPowerLock) => None,
+            // ACC calls slow dampers plain "Bump"/"Rebound".
+            (Acc, P::FrontSlowBump) => label("Front Bump"),
+            (Acc, P::RearSlowBump) => label("Rear Bump"),
+            (Acc, P::FrontSlowRebound) => label("Front Rebound"),
+            (Acc, P::RearSlowRebound) => label("Rear Rebound"),
+            (Acc, P::BumpStops) => label_with_note(
+                "Bumpstop Rate",
+                "keep Bumpstop Range as small as the track allows",
+            ),
+            (Acc, P::FrontAero) => label_with_note("Splitter", "not adjustable on every car"),
+            (Acc, P::TractionControl) => label("Traction Control (TC1)"),
+            (Acc, P::DiffPreload) => label_with_note(
+                "Differential Preload",
+                "the only adjustable differential setting in ACC",
+            ),
+
+            // LMU (rFactor 2 based garage)
+            // There is no free front-aero adjuster; front downforce comes from rake.
+            (Lmu, P::FrontAero) => None,
+            (Lmu, P::FrontAntiRollBar) => label("Front Anti-Sway Bar"),
+            (Lmu, P::RearAntiRollBar) => label("Rear Anti-Sway Bar"),
+            (Lmu, P::AntiRollBars) => label("Anti-Sway Bars"),
+            (Lmu, P::FrontToe) => label_with_note("Front Toe In", "negative values are toe-out"),
+            (Lmu, P::Toe) => label_with_note("Toe In", "move further away from zero"),
+            (Lmu, P::HeaveSprings) => label_with_note(
+                "Third Springs",
+                "Hypercar/LMP3 only; also consider third-spring packers",
+            ),
+            (Lmu, P::BumpStops) => {
+                label_with_note("Packers", "more packer thickness limits suspension travel")
+            }
+            (Lmu, P::BrakeBias) => {
+                label_with_note("Brake Bias", "shown as a front:rear split, e.g. 54:46")
+            }
+            (Lmu, P::BrakeMigration) => label_with_note(
+                "Brake Migration",
+                "Hypercar only; shifts bias rearward as you release the pedal",
+            ),
+            (Lmu, P::BrakeDucts) => {
+                label_with_note("Brake Ducts", "set as tape-up: Open, 25%, 50%, 75% closed")
+            }
+            (Lmu, P::DiffPreload) => {
+                label_with_note("Differential Preload", "non-adjustable on some LMGT3 cars")
+            }
+            (Lmu, P::DiffPowerLock) => label_with_note(
+                "Differential Power",
+                "Hypercar/LMP2 only; on LMP2 ramp diffs a lower ramp angle means more locking",
+            ),
+            (Lmu, P::TractionControl) => label_with_note(
+                "Traction Control (TC)",
+                "TC Slip and TC Cut maps fine-tune how it intervenes",
+            ),
+
+            _ => label(parameter.generic_name()),
+        }
+    }
+
+    /// Translate an adjustment wording into this game's vocabulary.
+    fn adjustment(self, parameter: SetupParameter, adjustment: &'static str) -> &'static str {
+        use SetupParameter as P;
+        match (self, parameter, adjustment) {
+            // LMU labels toe as "Toe In": toe-out means a lower (more negative) value.
+            (SetupProfile::Lmu, P::FrontToe, "Increase Toe Out") => "Reduce (more toe-out)",
+            (SetupProfile::Lmu, P::BumpStops, "Stiffen") => "Increase",
+            _ => adjustment,
+        }
+    }
+
+    /// Recommendations that only apply to this game, replacing adjustments
+    /// that the game doesn't offer.
+    fn extra_specs(self, finding_type: &FindingType) -> &'static [RecSpec] {
+        use SetupParameter as P;
+        match (self, finding_type) {
+            // LMU has no splitter/front wing adjustment: shift aero balance with rake.
+            (SetupProfile::Lmu, FindingType::MidCornerUndersteer) => {
+                const R: &[RecSpec] = &[rec(
+                    P::FrontRideHeight,
+                    "Reduce",
+                    3,
+                    "More rake moves the aero balance forward for more front grip at apex",
+                )];
+                R
+            }
+            _ => &[],
+        }
+    }
+}
+
+/// A game-agnostic recommendation entry.
+struct RecSpec {
+    parameter: SetupParameter,
+    adjustment: &'static str,
+    priority: u8,
+    description: &'static str,
+}
+
+const fn rec(
+    parameter: SetupParameter,
+    adjustment: &'static str,
+    priority: u8,
+    description: &'static str,
+) -> RecSpec {
+    RecSpec {
+        parameter,
+        adjustment,
+        priority,
+        description,
+    }
+}
+
+/// The shared recommendation table, based on the setup guide methodology
+/// (see docs/ACC_SETUP_GUIDE.md). Priorities: 5 = highest impact/easiest.
+fn base_specs(finding_type: &FindingType) -> &'static [RecSpec] {
+    use SetupParameter as P;
+    match finding_type {
+        // Requirements 6.2, 6.3, 6.4, 6.5
+        FindingType::CornerEntryUndersteer => {
+            const R: &[RecSpec] = &[
+                rec(
+                    P::FrontAntiRollBar,
+                    "Soften",
+                    5,
+                    "Softer front anti-roll bar allows more front grip during corner entry",
+                ),
+                rec(
+                    P::BrakeBias,
+                    "Move Rearward",
+                    4,
+                    "Moving brake bias rearward reduces front tire load during braking",
+                ),
+                rec(
+                    P::FrontSprings,
+                    "Soften",
+                    4,
+                    "Softer front springs improve mechanical grip during turn-in",
+                ),
+                rec(
+                    P::FrontRideHeight,
+                    "Reduce",
+                    3,
+                    "Lowering front ride height increases front downforce and grip",
+                ),
+                rec(
+                    P::RearSprings,
+                    "Stiffen",
+                    3,
+                    "Stiffer rear springs reduce rear grip, shifting balance forward",
+                ),
+                rec(
+                    P::RearRideHeight,
+                    "Increase",
+                    3,
+                    "Raising rear ride height reduces rear downforce, shifting balance forward",
+                ),
+                rec(
+                    P::BrakeMigration,
+                    "Increase",
+                    2,
+                    "More migration moves bias rearward while trail braking, helping rotation",
+                ),
+                rec(
+                    P::FrontSlowBump,
+                    "Soften",
+                    2,
+                    "Softer front bump damping allows weight transfer to front tires",
+                ),
+                rec(
+                    P::RearSlowRebound,
+                    "Stiffen",
+                    2,
+                    "Stiffer rear rebound keeps weight on front tires longer",
+                ),
+                rec(
+                    P::FrontToe,
+                    "Increase Toe Out",
+                    2,
+                    "Toe out improves turn-in response and front grip",
+                ),
+            ];
+            R
+        }
+        // Requirements 11.3, 11.4, 11.5
+        FindingType::CornerEntryOversteer => {
+            const R: &[RecSpec] = &[
+                rec(
+                    P::BrakeBias,
+                    "Move Forward",
+                    5,
+                    "Moving brake bias forward increases rear stability under braking",
+                ),
+                rec(
+                    P::DiffPreload,
+                    "Increase",
+                    4,
+                    "Higher preload locks differential on coast, stabilizing rear",
+                ),
+                rec(
+                    P::RearSprings,
+                    "Soften",
+                    4,
+                    "Softer rear springs improve rear mechanical grip",
+                ),
+                rec(
+                    P::FrontAntiRollBar,
+                    "Stiffen",
+                    3,
+                    "Stiffer front anti-roll bar reduces front grip",
+                ),
+                rec(
+                    P::RearRideHeight,
+                    "Reduce",
+                    3,
+                    "Lowering rear ride height increases rear downforce and stability",
+                ),
+                rec(
+                    P::FrontSprings,
+                    "Stiffen",
+                    3,
+                    "Stiffer front springs reduce front grip during turn-in",
+                ),
+                rec(
+                    P::BrakeMigration,
+                    "Reduce",
+                    3,
+                    "Less migration keeps bias forward while trail braking, calming the rear",
+                ),
+                rec(
+                    P::FrontRideHeight,
+                    "Increase",
+                    2,
+                    "Raising front ride height reduces front downforce",
+                ),
+                rec(
+                    P::FrontSlowBump,
+                    "Stiffen",
+                    2,
+                    "Stiffer front bump reduces weight transfer to front",
+                ),
+                rec(
+                    P::RearSlowRebound,
+                    "Soften",
+                    2,
+                    "Softer rear rebound allows rear to settle faster",
+                ),
+            ];
+            R
+        }
+        FindingType::CornerEntryInstability => {
+            const R: &[RecSpec] = &[
+                rec(
+                    P::BrakeBias,
+                    "Move Forward",
+                    5,
+                    "Forward brake bias stabilizes the rear under braking",
+                ),
+                rec(
+                    P::DiffPreload,
+                    "Increase",
+                    4,
+                    "Higher preload provides more predictable rear behavior",
+                ),
+                rec(
+                    P::FrontSprings,
+                    "Stiffen",
+                    4,
+                    "Stiffer front springs reduce pitch and improve stability",
+                ),
+            ];
+            R
+        }
+        // Requirements 12.3, 12.4
+        FindingType::MidCornerUndersteer => {
+            const R: &[RecSpec] = &[
+                rec(
+                    P::FrontAntiRollBar,
+                    "Soften",
+                    5,
+                    "Softer front anti-roll bar allows more front grip mid-corner",
+                ),
+                rec(
+                    P::FrontSprings,
+                    "Soften",
+                    4,
+                    "Softer front springs improve mechanical grip",
+                ),
+                rec(
+                    P::RearAntiRollBar,
+                    "Stiffen",
+                    4,
+                    "Stiffer rear anti-roll bar reduces rear grip, shifting balance forward",
+                ),
+                rec(
+                    P::FrontAero,
+                    "Increase",
+                    3,
+                    "More front aero increases front downforce at apex",
+                ),
+                rec(
+                    P::RearSprings,
+                    "Stiffen",
+                    3,
+                    "Stiffer rear springs reduce rear grip",
+                ),
+                rec(
+                    P::FrontCamber,
+                    "Increase Negative",
+                    3,
+                    "More negative camber improves front tire contact patch mid-corner",
+                ),
+            ];
+            R
+        }
+        // Requirement 12.5
+        FindingType::MidCornerOversteer => {
+            const R: &[RecSpec] = &[
+                rec(
+                    P::RearAntiRollBar,
+                    "Soften",
+                    5,
+                    "Softer rear anti-roll bar allows more rear grip mid-corner",
+                ),
+                rec(
+                    P::RearSprings,
+                    "Soften",
+                    4,
+                    "Softer rear springs improve rear mechanical grip",
+                ),
+                rec(
+                    P::FrontAntiRollBar,
+                    "Stiffen",
+                    4,
+                    "Stiffer front anti-roll bar reduces front grip",
+                ),
+                rec(
+                    P::RearWing,
+                    "Increase",
+                    3,
+                    "More rear wing increases rear downforce and stability",
+                ),
+                rec(
+                    P::FrontSprings,
+                    "Stiffen",
+                    3,
+                    "Stiffer front springs reduce front grip",
+                ),
+                rec(
+                    P::RearCamber,
+                    "Increase Negative",
+                    3,
+                    "More negative camber improves rear tire contact patch",
+                ),
+            ];
+            R
+        }
+        // Requirements 7.3, 7.4
+        FindingType::CornerExitUndersteer => {
+            const R: &[RecSpec] = &[
+                rec(
+                    P::DiffPreload,
+                    "Increase",
+                    5,
+                    "Higher preload helps rotate the car on power",
+                ),
+                rec(
+                    P::DiffPowerLock,
+                    "Increase",
+                    4,
+                    "More locking helps transfer power and rotate the car",
+                ),
+                rec(
+                    P::FrontSprings,
+                    "Soften",
+                    4,
+                    "Softer front springs improve front grip on exit",
+                ),
+                rec(
+                    P::RearSprings,
+                    "Stiffen",
+                    3,
+                    "Stiffer rear springs reduce rear grip, helping rotation",
+                ),
+                rec(
+                    P::RearSlowBump,
+                    "Stiffen",
+                    2,
+                    "Stiffer rear slow bump reduces rear squat on acceleration",
+                ),
+                rec(
+                    P::FrontSlowRebound,
+                    "Soften",
+                    2,
+                    "Softer front slow rebound allows front to settle faster",
+                ),
+            ];
+            R
+        }
+        // Requirements 8.2, 8.3, 8.4, 8.5
+        FindingType::CornerExitPowerOversteer => {
+            const R: &[RecSpec] = &[
+                rec(
+                    P::TractionControl,
+                    "Increase",
+                    5,
+                    "Higher TC cuts power to prevent wheelspin",
+                ),
+                rec(
+                    P::DiffPreload,
+                    "Reduce",
+                    4,
+                    "Lower preload allows more rear slip, reducing wheelspin",
+                ),
+                rec(
+                    P::DiffPowerLock,
+                    "Reduce",
+                    4,
+                    "Less locking allows wheels to spin independently, improving traction",
+                ),
+                rec(
+                    P::RearSprings,
+                    "Soften",
+                    4,
+                    "Softer rear springs improve rear mechanical grip",
+                ),
+                rec(
+                    P::RearWing,
+                    "Increase",
+                    3,
+                    "More rear wing increases rear downforce at high speeds",
+                ),
+                rec(
+                    P::FrontSprings,
+                    "Stiffen",
+                    3,
+                    "Stiffer front springs reduce front grip, stabilizing rear",
+                ),
+                rec(
+                    P::RearSlowBump,
+                    "Soften",
+                    2,
+                    "Softer rear slow bump allows rear to settle and grip",
+                ),
+                rec(
+                    P::FrontSlowRebound,
+                    "Stiffen",
+                    2,
+                    "Stiffer front slow rebound keeps weight on rear tires",
+                ),
+            ];
+            R
+        }
+        FindingType::CornerExitSnapOversteer => {
+            const R: &[RecSpec] = &[
+                rec(
+                    P::RearAntiRollBar,
+                    "Soften",
+                    5,
+                    "Softer rear anti-roll bar allows more rear compliance",
+                ),
+                rec(
+                    P::RearSprings,
+                    "Soften",
+                    4,
+                    "Softer rear springs prevent sudden rear grip loss",
+                ),
+                rec(
+                    P::RearFastBump,
+                    "Soften",
+                    2,
+                    "Softer rear fast bump prevents sudden compression",
+                ),
+            ];
+            R
+        }
+        // Requirement 13.4
+        FindingType::FrontBrakeLock => {
+            const R: &[RecSpec] = &[
+                rec(
+                    P::BrakeBias,
+                    "Move Rearward",
+                    5,
+                    "Moving brake bias rearward reduces front brake force",
+                ),
+                rec(
+                    P::BrakePressure,
+                    "Reduce",
+                    4,
+                    "Lower brake pressure reduces overall braking force",
+                ),
+            ];
+            R
+        }
+        // Requirement 13.5
+        FindingType::RearBrakeLock => {
+            const R: &[RecSpec] = &[
+                rec(
+                    P::BrakeBias,
+                    "Move Forward",
+                    5,
+                    "Moving brake bias forward reduces rear brake force",
+                ),
+                rec(
+                    P::BrakeMigration,
+                    "Reduce",
+                    4,
+                    "Less migration stops bias drifting rearward as you release the brake",
+                ),
+            ];
+            R
+        }
+        FindingType::BrakingInstability => {
+            const R: &[RecSpec] = &[
+                rec(
+                    P::FrontSprings,
+                    "Stiffen",
+                    4,
+                    "Stiffer front springs reduce brake dive",
+                ),
+                rec(
+                    P::RearRideHeight,
+                    "Reduce",
+                    3,
+                    "Lower rear ride height increases rear stability under braking",
+                ),
+                rec(
+                    P::FrontSlowBump,
+                    "Stiffen",
+                    2,
+                    "Stiffer front bump controls weight transfer under braking",
+                ),
+            ];
+            R
+        }
+        // Requirements 14.3, 14.4
+        FindingType::TireOverheating => {
+            const R: &[RecSpec] = &[
+                rec(
+                    P::BrakeDucts,
+                    "Open",
+                    5,
+                    "Opening brake ducts cools the brakes and, through the rims, the tires",
+                ),
+                rec(
+                    P::AntiRollBars,
+                    "Soften",
+                    4,
+                    "Softer anti-roll bars reduce tire stress",
+                ),
+                rec(
+                    P::Springs,
+                    "Soften",
+                    4,
+                    "Softer suspension reduces energy transfer to tires",
+                ),
+            ];
+            R
+        }
+        // Requirement 14.5
+        FindingType::TireCold => {
+            const R: &[RecSpec] = &[
+                rec(
+                    P::BrakeDucts,
+                    "Close",
+                    5,
+                    "Closing brake ducts retains brake heat, which warms the tires",
+                ),
+                rec(
+                    P::Springs,
+                    "Stiffen",
+                    4,
+                    "Stiffer suspension generates more tire heat",
+                ),
+                rec(
+                    P::Toe,
+                    "Increase",
+                    2,
+                    "More toe generates friction heat in tires",
+                ),
+            ];
+            R
+        }
+        // Requirements 15.3, 15.4, 15.5
+        FindingType::BottomingOut => {
+            const R: &[RecSpec] = &[
+                rec(
+                    P::RideHeight,
+                    "Increase",
+                    5,
+                    "Higher ride height prevents suspension bottoming",
+                ),
+                rec(
+                    P::Springs,
+                    "Stiffen",
+                    4,
+                    "Stiffer springs resist compression over bumps",
+                ),
+                rec(
+                    P::BumpStops,
+                    "Stiffen",
+                    3,
+                    "Limiting travel at the bump stops keeps the floor off the track",
+                ),
+                rec(
+                    P::HeaveSprings,
+                    "Stiffen",
+                    3,
+                    "Stiffer heave springs hold the aero platform up at high speed",
+                ),
+                rec(
+                    P::FastBump,
+                    "Stiffen",
+                    2,
+                    "Stiffer fast bump damping controls compression on impacts",
+                ),
+            ];
+            R
+        }
+        FindingType::ExcessiveTrailbraking => {
+            const R: &[RecSpec] = &[
+                rec(
+                    P::BrakeBias,
+                    "Move Forward",
+                    5,
+                    "Forward brake bias reduces rear instability during trail braking",
+                ),
+                rec(
+                    P::DiffPreload,
+                    "Increase",
+                    4,
+                    "Higher preload stabilizes rear during coast",
+                ),
+                rec(
+                    P::RearSprings,
+                    "Soften",
+                    4,
+                    "Softer rear springs improve rear stability",
+                ),
+                rec(
+                    P::BrakeMigration,
+                    "Reduce",
+                    3,
+                    "Less migration keeps bias forward as you trail off the brake",
+                ),
+            ];
+            R
+        }
+    }
+}
+
 /// A specific setup change recommendation.
 ///
 /// Each recommendation describes a single parameter adjustment that can
@@ -83,10 +911,7 @@ pub struct ProcessedRecommendation {
     pub has_conflict: bool,
 }
 
-/// Engine that maps findings to setup recommendations.
-///
-/// The RecommendationEngine maintains a comprehensive map from each finding
-/// type to its corresponding setup recommendations, based on the ACC Setup Guide.
+/// Engine that maps findings to game-specific setup recommendations.
 ///
 /// # Requirements
 ///
@@ -95,680 +920,45 @@ pub struct ProcessedRecommendation {
 /// - Provides all applicable setup changes for each issue type
 /// - Organizes recommendations by category
 /// - Returns complete recommendation data with descriptions
-pub struct RecommendationEngine {
-    /// Map from finding types to their recommendations
-    recommendation_map: HashMap<FindingType, Vec<SetupRecommendation>>,
-}
+pub struct RecommendationEngine;
 
 impl RecommendationEngine {
-    /// Create a new RecommendationEngine with the full recommendation map.
-    ///
-    /// # Requirements
-    ///
-    /// Implements Requirement 4.1: Map findings to recommendations
+    /// Create a new RecommendationEngine.
     pub fn new() -> Self {
-        Self {
-            recommendation_map: Self::build_recommendation_map(),
-        }
+        Self
     }
 
-    /// Build the complete recommendation map from the ACC Setup Guide.
-    ///
-    /// This method creates the mapping from each finding type to its
-    /// corresponding setup recommendations. The recommendations are based
-    /// on the ACC Setup Guide methodology.
-    ///
-    /// # Requirements
-    ///
-    /// Implements Requirements 4.1, 4.2, 4.3, 4.4:
-    /// - Maps each finding type to recommendations
-    /// - Includes all applicable setup changes
-    /// - Organizes by category
-    /// - Provides complete descriptions
-    fn build_recommendation_map() -> HashMap<FindingType, Vec<SetupRecommendation>> {
-        let mut map = HashMap::new();
-
-        // Corner Entry Understeer (Requirements 6.2, 6.3, 6.4, 6.5)
-        map.insert(
-            FindingType::CornerEntryUndersteer,
-            vec![
-                SetupRecommendation {
-                    category: SetupCategory::AntiRollBar,
-                    parameter: "Front Antirollbar".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description:
-                        "Softer front anti-roll bar allows more front grip during corner entry"
-                            .to_string(),
-                    priority: 5, // Highest impact, easy to adjust
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Brakes,
-                    parameter: "Brake Bias".to_string(),
-                    adjustment: "Move Rearward".to_string(),
-                    description:
-                        "Moving brake bias rearward reduces front tire load during braking"
-                            .to_string(),
-                    priority: 4, // High impact, easy to adjust
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Front Springs".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer front springs improve mechanical grip during turn-in"
-                        .to_string(),
-                    priority: 4, // High impact
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Aerodynamics,
-                    parameter: "Front Ride Height".to_string(),
-                    adjustment: "Reduce".to_string(),
-                    description: "Lowering front ride height increases front downforce and grip"
-                        .to_string(),
-                    priority: 3, // Medium impact, affects other parameters
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Rear Springs".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer rear springs reduce rear grip, shifting balance forward"
-                        .to_string(),
-                    priority: 3, // Medium impact
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Aerodynamics,
-                    parameter: "Rear Ride Height".to_string(),
-                    adjustment: "Increase".to_string(),
-                    description:
-                        "Raising rear ride height reduces rear downforce, shifting balance forward"
-                            .to_string(),
-                    priority: 3, // Medium impact
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Dampers,
-                    parameter: "Front Bump".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer front bump damping allows weight transfer to front tires"
-                        .to_string(),
-                    priority: 2, // Lower impact, more complex
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Dampers,
-                    parameter: "Rear Rebound".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer rear rebound keeps weight on front tires longer"
-                        .to_string(),
-                    priority: 2, // Lower impact, more complex
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Alignment,
-                    parameter: "Front Toe".to_string(),
-                    adjustment: "Increase Toe Out".to_string(),
-                    description: "Toe out improves turn-in response and front grip".to_string(),
-                    priority: 2, // Lower priority, affects tire wear
-                },
-            ],
-        );
-
-        // Corner Entry Oversteer (Requirements 11.3, 11.4, 11.5)
-        map.insert(
-            FindingType::CornerEntryOversteer,
-            vec![
-                SetupRecommendation {
-                    category: SetupCategory::Brakes,
-                    parameter: "Brake Bias".to_string(),
-                    adjustment: "Move Forward".to_string(),
-                    description: "Moving brake bias forward increases rear stability under braking"
-                        .to_string(),
-                    priority: 5, // Highest impact, easy to adjust
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Drivetrain,
-                    parameter: "Differential Preload".to_string(),
-                    adjustment: "Increase".to_string(),
-                    description: "Higher preload locks differential on coast, stabilizing rear"
-                        .to_string(),
-                    priority: 4, // High impact
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Rear Springs".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer rear springs improve rear mechanical grip".to_string(),
-                    priority: 4, // High impact
-                },
-                SetupRecommendation {
-                    category: SetupCategory::AntiRollBar,
-                    parameter: "Front Antirollbar".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer front anti-roll bar reduces front grip".to_string(),
-                    priority: 3, // Medium impact
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Aerodynamics,
-                    parameter: "Rear Ride Height".to_string(),
-                    adjustment: "Reduce".to_string(),
-                    description: "Lowering rear ride height increases rear downforce and stability"
-                        .to_string(),
-                    priority: 3, // Medium impact
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Front Springs".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer front springs reduce front grip during turn-in"
-                        .to_string(),
-                    priority: 3, // Medium impact
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Aerodynamics,
-                    parameter: "Front Ride Height".to_string(),
-                    adjustment: "Increase".to_string(),
-                    description: "Raising front ride height reduces front downforce".to_string(),
-                    priority: 2, // Lower priority
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Dampers,
-                    parameter: "Front Bump".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer front bump reduces weight transfer to front".to_string(),
-                    priority: 2, // Lower impact
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Dampers,
-                    parameter: "Rear Rebound".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer rear rebound allows rear to settle faster".to_string(),
-                    priority: 2, // Lower impact
-                },
-            ],
-        );
-
-        // Corner Entry Instability
-        map.insert(
-            FindingType::CornerEntryInstability,
-            vec![
-                SetupRecommendation {
-                    category: SetupCategory::Brakes,
-                    parameter: "Brake Bias".to_string(),
-                    adjustment: "Move Forward".to_string(),
-                    description: "Forward brake bias stabilizes the rear under braking".to_string(),
-                    priority: 5,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Drivetrain,
-                    parameter: "Differential Preload".to_string(),
-                    adjustment: "Increase".to_string(),
-                    description: "Higher preload provides more predictable rear behavior"
-                        .to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Front Springs".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer front springs reduce pitch and improve stability"
-                        .to_string(),
-                    priority: 4,
-                },
-            ],
-        );
-
-        // Mid-Corner Understeer (Requirements 12.3, 12.4)
-        map.insert(
-            FindingType::MidCornerUndersteer,
-            vec![
-                SetupRecommendation {
-                    category: SetupCategory::AntiRollBar,
-                    parameter: "Front Antirollbar".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer front Antirollbar allows more front grip mid-corner"
-                        .to_string(),
-                    priority: 5,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Front Springs".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer front springs improve mechanical grip".to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::AntiRollBar,
-                    parameter: "Rear Antirollbar".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description:
-                        "Stiffer rear Antirollbar reduces rear grip, shifting balance forward"
-                            .to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Aerodynamics,
-                    parameter: "Front Wing".to_string(),
-                    adjustment: "Increase".to_string(),
-                    description: "More front wing increases front downforce at apex".to_string(),
-                    priority: 3,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Aerodynamics,
-                    parameter: "Splitter".to_string(),
-                    adjustment: "Increase".to_string(),
-                    description: "More splitter increases front downforce".to_string(),
-                    priority: 3,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Rear Springs".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer rear springs reduce rear grip".to_string(),
-                    priority: 3,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Alignment,
-                    parameter: "Front Camber".to_string(),
-                    adjustment: "Increase Negative".to_string(),
-                    description:
-                        "More negative camber improves front tire contact patch mid-corner"
-                            .to_string(),
-                    priority: 3,
-                },
-            ],
-        );
-
-        // Mid-Corner Oversteer (Requirements 12.5)
-        map.insert(
-            FindingType::MidCornerOversteer,
-            vec![
-                SetupRecommendation {
-                    category: SetupCategory::AntiRollBar,
-                    parameter: "Rear Antirollbar".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer rear Antirollbar allows more rear grip mid-corner"
-                        .to_string(),
-                    priority: 5,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Rear Springs".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer rear springs improve rear mechanical grip".to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::AntiRollBar,
-                    parameter: "Front Antirollbar".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer front Antirollbar reduces front grip".to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Aerodynamics,
-                    parameter: "Rear Wing".to_string(),
-                    adjustment: "Increase".to_string(),
-                    description: "More rear wing increases rear downforce and stability"
-                        .to_string(),
-                    priority: 3,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Front Springs".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer front springs reduce front grip".to_string(),
-                    priority: 3,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Alignment,
-                    parameter: "Rear Camber".to_string(),
-                    adjustment: "Increase Negative".to_string(),
-                    description: "More negative camber improves rear tire contact patch"
-                        .to_string(),
-                    priority: 3,
-                },
-            ],
-        );
-
-        // Corner Exit Understeer (Requirements 7.3, 7.4)
-        map.insert(
-            FindingType::CornerExitUndersteer,
-            vec![
-                SetupRecommendation {
-                    category: SetupCategory::Drivetrain,
-                    parameter: "Differential Preload".to_string(),
-                    adjustment: "Increase".to_string(),
-                    description: "Higher preload helps rotate the car on power".to_string(),
-                    priority: 5,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Drivetrain,
-                    parameter: "Differential Locking".to_string(),
-                    adjustment: "Increase".to_string(),
-                    description: "More locking helps transfer power and rotate the car".to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Front Springs".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer front springs improve front grip on exit".to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Rear Springs".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer rear springs reduce rear grip, helping rotation"
-                        .to_string(),
-                    priority: 3,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Dampers,
-                    parameter: "Rear Slow Bump".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer rear slow bump reduces rear squat on acceleration"
-                        .to_string(),
-                    priority: 2,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Dampers,
-                    parameter: "Front Slow Rebound".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer front slow rebound allows front to settle faster"
-                        .to_string(),
-                    priority: 2,
-                },
-            ],
-        );
-
-        // Corner Exit Power Oversteer (Requirements 8.2, 8.3, 8.4, 8.5)
-        map.insert(
-            FindingType::CornerExitPowerOversteer,
-            vec![
-                SetupRecommendation {
-                    category: SetupCategory::Electronics,
-                    parameter: "Traction Control".to_string(),
-                    adjustment: "Increase".to_string(),
-                    description: "Higher TC cuts power to prevent wheelspin".to_string(),
-                    priority: 5,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Drivetrain,
-                    parameter: "Differential Preload".to_string(),
-                    adjustment: "Reduce".to_string(),
-                    description: "Lower preload allows more rear slip, reducing wheelspin"
-                        .to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Drivetrain,
-                    parameter: "Differential Locking".to_string(),
-                    adjustment: "Reduce".to_string(),
-                    description:
-                        "Less locking allows wheels to spin independently, improving traction"
-                            .to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Rear Springs".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer rear springs improve rear mechanical grip".to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Aerodynamics,
-                    parameter: "Rear Wing".to_string(),
-                    adjustment: "Increase".to_string(),
-                    description: "More rear wing increases rear downforce at high speeds"
-                        .to_string(),
-                    priority: 3,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Front Springs".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer front springs reduce front grip, stabilizing rear"
-                        .to_string(),
-                    priority: 3,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Dampers,
-                    parameter: "Rear Slow Bump".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer rear slow bump allows rear to settle and grip".to_string(),
-                    priority: 2,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Dampers,
-                    parameter: "Front Slow Rebound".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer front slow rebound keeps weight on rear tires"
-                        .to_string(),
-                    priority: 2,
-                },
-            ],
-        );
-
-        // Corner Exit Snap Oversteer
-        map.insert(
-            FindingType::CornerExitSnapOversteer,
-            vec![
-                SetupRecommendation {
-                    category: SetupCategory::AntiRollBar,
-                    parameter: "Rear Antirollbar".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer rear Antirollbar allows more rear compliance".to_string(),
-                    priority: 5,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Rear Springs".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer rear springs prevent sudden rear grip loss".to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Dampers,
-                    parameter: "Rear Fast Bump".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer rear fast bump prevents sudden compression".to_string(),
-                    priority: 2,
-                },
-            ],
-        );
-
-        // Front Brake Lock (Requirements 13.4)
-        map.insert(
-            FindingType::FrontBrakeLock,
-            vec![
-                SetupRecommendation {
-                    category: SetupCategory::Brakes,
-                    parameter: "Brake Bias".to_string(),
-                    adjustment: "Move Rearward".to_string(),
-                    description: "Moving brake bias rearward reduces front brake force".to_string(),
-                    priority: 5,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Brakes,
-                    parameter: "Brake Pressure".to_string(),
-                    adjustment: "Reduce".to_string(),
-                    description: "Lower brake pressure reduces overall braking force".to_string(),
-                    priority: 4,
-                },
-            ],
-        );
-
-        // Rear Brake Lock (Requirements 13.5)
-        map.insert(
-            FindingType::RearBrakeLock,
-            vec![SetupRecommendation {
-                category: SetupCategory::Brakes,
-                parameter: "Brake Bias".to_string(),
-                adjustment: "Move Forward".to_string(),
-                description: "Moving brake bias forward reduces rear brake force".to_string(),
-                priority: 5,
-            }],
-        );
-
-        // Braking Instability
-        map.insert(
-            FindingType::BrakingInstability,
-            vec![
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Front Springs".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer front springs reduce brake dive".to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Aerodynamics,
-                    parameter: "Rear Ride Height".to_string(),
-                    adjustment: "Reduce".to_string(),
-                    description: "Lower rear ride height increases rear stability under braking"
-                        .to_string(),
-                    priority: 3,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Dampers,
-                    parameter: "Front Bump".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer front bump controls weight transfer under braking"
-                        .to_string(),
-                    priority: 2,
-                },
-            ],
-        );
-
-        // Tire Overheating (Requirements 14.3, 14.4)
-        map.insert(
-            FindingType::TireOverheating,
-            vec![
-                SetupRecommendation {
-                    category: SetupCategory::TireManagement,
-                    parameter: "Brake Ducts".to_string(),
-                    adjustment: "Open".to_string(),
-                    description: "Opening brake ducts increases cooling to tires".to_string(),
-                    priority: 5,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::AntiRollBar,
-                    parameter: "Antirollbars".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer Antirollbars reduce tire stress".to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Springs".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer suspension reduces energy transfer to tires".to_string(),
-                    priority: 4,
-                },
-            ],
-        );
-
-        // Tire Cold (Requirements 14.5)
-        map.insert(
-            FindingType::TireCold,
-            vec![
-                SetupRecommendation {
-                    category: SetupCategory::TireManagement,
-                    parameter: "Brake Ducts".to_string(),
-                    adjustment: "Close".to_string(),
-                    description: "Closing brake ducts retains heat in tires".to_string(),
-                    priority: 5,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Springs".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer suspension generates more tire heat".to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Alignment,
-                    parameter: "Toe".to_string(),
-                    adjustment: "Increase".to_string(),
-                    description: "More toe generates friction heat in tires".to_string(),
-                    priority: 2,
-                },
-            ],
-        );
-
-        // Bottoming Out (Requirements 15.3, 15.4, 15.5)
-        map.insert(
-            FindingType::BottomingOut,
-            vec![
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Ride Height".to_string(),
-                    adjustment: "Increase".to_string(),
-                    description: "Higher ride height prevents suspension bottoming".to_string(),
-                    priority: 5,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Springs".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer springs resist compression over bumps".to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Dampers,
-                    parameter: "Fast Bump".to_string(),
-                    adjustment: "Stiffen".to_string(),
-                    description: "Stiffer fast bump damping controls compression on impacts"
-                        .to_string(),
-                    priority: 2,
-                },
-            ],
-        );
-
-        // Excessive Trailbraking
-        map.insert(
-            FindingType::ExcessiveTrailbraking,
-            vec![
-                SetupRecommendation {
-                    category: SetupCategory::Brakes,
-                    parameter: "Brake Bias".to_string(),
-                    adjustment: "Move Forward".to_string(),
-                    description: "Forward brake bias reduces rear instability during trail braking"
-                        .to_string(),
-                    priority: 5,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Drivetrain,
-                    parameter: "Differential Preload".to_string(),
-                    adjustment: "Increase".to_string(),
-                    description: "Higher preload stabilizes rear during coast".to_string(),
-                    priority: 4,
-                },
-                SetupRecommendation {
-                    category: SetupCategory::Suspension,
-                    parameter: "Rear Springs".to_string(),
-                    adjustment: "Soften".to_string(),
-                    description: "Softer rear springs improve rear stability".to_string(),
-                    priority: 4,
-                },
-            ],
-        );
-
-        map
-    }
-
-    /// Get recommendations for a specific finding type.
-    ///
-    /// Returns all setup recommendations that can help address the given
-    /// finding type. If no recommendations exist for the finding type,
-    /// returns an empty vector.
+    /// Get recommendations for a finding type, expressed in the given game's
+    /// setup vocabulary. Parameters the game doesn't expose are omitted.
     ///
     /// # Requirements
     ///
     /// Implements Requirement 4.1: Retrieve recommendations for findings
-    pub fn get_recommendations(&self, finding_type: &FindingType) -> Vec<SetupRecommendation> {
-        self.recommendation_map
-            .get(finding_type)
-            .cloned()
-            .unwrap_or_default()
+    pub fn get_recommendations(
+        &self,
+        finding_type: &FindingType,
+        profile: SetupProfile,
+    ) -> Vec<SetupRecommendation> {
+        base_specs(finding_type)
+            .iter()
+            .chain(profile.extra_specs(finding_type))
+            .filter_map(|spec| {
+                let label = profile.label(spec.parameter)?;
+                let description = match label.note {
+                    Some(note) => format!("{} ({})", spec.description, note),
+                    None => spec.description.to_string(),
+                };
+                Some(SetupRecommendation {
+                    category: spec.parameter.category(),
+                    parameter: label.name.to_string(),
+                    adjustment: profile
+                        .adjustment(spec.parameter, spec.adjustment)
+                        .to_string(),
+                    description,
+                    priority: spec.priority,
+                })
+            })
+            .collect()
     }
 
     /// Process and prioritize recommendations, detecting conflicts.
@@ -814,7 +1004,7 @@ impl RecommendationEngine {
 
                 if conflicts.is_empty() {
                     // Same adjustment direction - take highest priority
-                    recs.sort_by(|a, b| b.priority.cmp(&a.priority));
+                    recs.sort_by_key(|r| std::cmp::Reverse(r.priority));
                     let rec = recs.remove(0);
                     processed.push(ProcessedRecommendation {
                         recommendation: rec,
@@ -823,7 +1013,7 @@ impl RecommendationEngine {
                     });
                 } else {
                     // Conflicting adjustments - include all with conflict markers
-                    recs.sort_by(|a, b| b.priority.cmp(&a.priority));
+                    recs.sort_by_key(|r| std::cmp::Reverse(r.priority));
                     for rec in recs {
                         let other_conflicts: Vec<_> = conflicts
                             .iter()
@@ -916,238 +1106,189 @@ impl Default for RecommendationEngine {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_new_recommendation_engine() {
-        let engine = RecommendationEngine::new();
-        // Should be able to create without panicking
-        assert!(engine.recommendation_map.is_empty() || !engine.recommendation_map.is_empty());
+    const ALL_FINDINGS: [FindingType; 15] = [
+        FindingType::CornerEntryUndersteer,
+        FindingType::CornerEntryOversteer,
+        FindingType::CornerEntryInstability,
+        FindingType::MidCornerUndersteer,
+        FindingType::MidCornerOversteer,
+        FindingType::CornerExitUndersteer,
+        FindingType::CornerExitPowerOversteer,
+        FindingType::CornerExitSnapOversteer,
+        FindingType::FrontBrakeLock,
+        FindingType::RearBrakeLock,
+        FindingType::BrakingInstability,
+        FindingType::TireOverheating,
+        FindingType::TireCold,
+        FindingType::BottomingOut,
+        FindingType::ExcessiveTrailbraking,
+    ];
+
+    const ALL_PROFILES: [SetupProfile; 3] =
+        [SetupProfile::Generic, SetupProfile::Acc, SetupProfile::Lmu];
+
+    fn recs(finding: FindingType, profile: SetupProfile) -> Vec<SetupRecommendation> {
+        RecommendationEngine::new().get_recommendations(&finding, profile)
+    }
+
+    fn has(recs: &[SetupRecommendation], parameter: &str) -> bool {
+        recs.iter().any(|r| r.parameter == parameter)
     }
 
     #[test]
-    fn test_get_recommendations_returns_recommendations() {
-        let engine = RecommendationEngine::new();
-        let recs = engine.get_recommendations(&FindingType::CornerEntryUndersteer);
-        // Should return recommendations for known finding types
-        assert!(
-            !recs.is_empty(),
-            "Should have recommendations for CornerEntryUndersteer"
-        );
-    }
-
-    #[test]
-    fn test_setup_category_equality() {
-        assert_eq!(SetupCategory::Aerodynamics, SetupCategory::Aerodynamics);
-        assert_ne!(SetupCategory::Aerodynamics, SetupCategory::Suspension);
-    }
-
-    #[test]
-    fn test_setup_category_hash() {
-        use std::collections::HashSet;
-
-        let mut set = HashSet::new();
-        set.insert(SetupCategory::Aerodynamics);
-        set.insert(SetupCategory::Aerodynamics); // Duplicate
-
-        // Should only have one entry
-        assert_eq!(set.len(), 1);
-        assert!(set.contains(&SetupCategory::Aerodynamics));
-    }
-
-    #[test]
-    fn test_setup_recommendation_creation() {
-        let rec = SetupRecommendation {
-            category: SetupCategory::Aerodynamics,
-            parameter: "Front Ride Height".to_string(),
-            adjustment: "Reduce".to_string(),
-            description: "Lowering front ride height increases front downforce".to_string(),
-            priority: 3,
-        };
-
-        assert_eq!(rec.category, SetupCategory::Aerodynamics);
-        assert_eq!(rec.parameter, "Front Ride Height");
-        assert_eq!(rec.adjustment, "Reduce");
-        assert!(!rec.description.is_empty());
-        assert_eq!(rec.priority, 3);
-    }
-
-    #[test]
-    fn test_setup_recommendation_clone() {
-        let rec = SetupRecommendation {
-            category: SetupCategory::Suspension,
-            parameter: "Front Spring Rate".to_string(),
-            adjustment: "Soften".to_string(),
-            description: "Softer springs improve mechanical grip".to_string(),
-            priority: 4,
-        };
-
-        let cloned = rec.clone();
-        assert_eq!(rec.category, cloned.category);
-        assert_eq!(rec.parameter, cloned.parameter);
-        assert_eq!(rec.adjustment, cloned.adjustment);
-        assert_eq!(rec.description, cloned.description);
-        assert_eq!(rec.priority, cloned.priority);
-    }
-
-    #[test]
-    fn test_recommendation_retrieval_for_each_finding_type() {
-        let engine = RecommendationEngine::new();
-
-        // Test each finding type has recommendations
-        let finding_types = vec![
-            FindingType::CornerEntryUndersteer,
-            FindingType::CornerEntryOversteer,
-            FindingType::CornerEntryInstability,
-            FindingType::MidCornerUndersteer,
-            FindingType::MidCornerOversteer,
-            FindingType::CornerExitUndersteer,
-            FindingType::CornerExitPowerOversteer,
-            FindingType::CornerExitSnapOversteer,
-            FindingType::FrontBrakeLock,
-            FindingType::RearBrakeLock,
-            FindingType::BrakingInstability,
-            FindingType::TireOverheating,
-            FindingType::TireCold,
-            FindingType::BottomingOut,
-            FindingType::ExcessiveTrailbraking,
-        ];
-
-        for finding_type in finding_types {
-            let recs = engine.get_recommendations(&finding_type);
-            assert!(
-                !recs.is_empty(),
-                "Finding type {:?} should have recommendations",
-                finding_type
-            );
+    fn test_every_finding_has_recommendations_in_every_game() {
+        for profile in ALL_PROFILES {
+            for finding in ALL_FINDINGS {
+                let recs = recs(finding.clone(), profile);
+                assert!(
+                    !recs.is_empty(),
+                    "{:?} has no recommendations for {}",
+                    finding,
+                    profile
+                );
+                for rec in &recs {
+                    assert!(!rec.parameter.is_empty());
+                    assert!(!rec.adjustment.is_empty());
+                    assert!(!rec.description.is_empty());
+                    assert!((1..=5).contains(&rec.priority));
+                }
+            }
         }
     }
 
     #[test]
-    fn test_all_finding_types_have_recommendations() {
-        let engine = RecommendationEngine::new();
+    fn test_no_duplicate_parameters_within_a_finding() {
+        for profile in ALL_PROFILES {
+            for finding in ALL_FINDINGS {
+                let recs = recs(finding.clone(), profile);
+                let mut names: Vec<_> = recs.iter().map(|r| &r.parameter).collect();
+                names.sort();
+                names.dedup();
+                assert_eq!(
+                    names.len(),
+                    recs.len(),
+                    "{:?}/{} repeats a parameter",
+                    finding,
+                    profile
+                );
+            }
+        }
+    }
 
-        // Verify the map is not empty
-        assert!(!engine.recommendation_map.is_empty());
-
-        // Verify we have recommendations for all 15 finding types
+    #[test]
+    fn test_game_profile_from_source() {
+        assert_eq!(SetupProfile::from(GameSource::ACC), SetupProfile::Acc);
+        assert_eq!(SetupProfile::from(GameSource::LMU), SetupProfile::Lmu);
         assert_eq!(
-            engine.recommendation_map.len(),
-            15,
-            "Should have recommendations for all 15 finding types"
+            SetupProfile::from(GameSource::IRacing),
+            SetupProfile::Generic
         );
     }
 
     #[test]
-    fn test_category_grouping() {
-        use std::collections::HashMap;
+    fn test_acc_omits_settings_gt3_cars_lack() {
+        let exit = recs(FindingType::CornerExitPowerOversteer, SetupProfile::Acc);
+        assert!(has(&exit, "Differential Preload"));
+        assert!(!exit.iter().any(|r| r.parameter.contains("Locking")));
 
-        let engine = RecommendationEngine::new();
-        let recs = engine.get_recommendations(&FindingType::CornerEntryUndersteer);
+        let entry = recs(FindingType::CornerEntryOversteer, SetupProfile::Acc);
+        assert!(!entry.iter().any(|r| r.parameter.contains("Migration")));
 
-        // Group by category
-        let mut by_category: HashMap<String, Vec<&SetupRecommendation>> = HashMap::new();
-        for rec in &recs {
-            let category_key = format!("{:?}", rec.category);
-            by_category.entry(category_key).or_default().push(rec);
-        }
-
-        // Should have multiple categories for corner entry understeer
-        assert!(
-            by_category.len() > 1,
-            "Corner entry understeer should have recommendations in multiple categories"
-        );
-
-        // Verify we can access recommendations by category
-        for (category, recs_in_category) in by_category {
-            assert!(
-                !recs_in_category.is_empty(),
-                "Category {} should have at least one recommendation",
-                category
-            );
-        }
+        let bottoming = recs(FindingType::BottomingOut, SetupProfile::Acc);
+        assert!(has(&bottoming, "Bumpstop Rate"));
+        assert!(!bottoming.iter().any(|r| r.parameter.contains("Heave")));
     }
 
     #[test]
-    fn test_recommendation_structure_completeness() {
-        let engine = RecommendationEngine::new();
-        let recs = engine.get_recommendations(&FindingType::CornerEntryUndersteer);
+    fn test_acc_uses_garage_names() {
+        let mid = recs(FindingType::MidCornerUndersteer, SetupProfile::Acc);
+        assert!(has(&mid, "Splitter"));
+        assert!(!has(&mid, "Front Wing"));
 
-        // Verify each recommendation has all required fields
-        for rec in &recs {
-            assert!(!rec.parameter.is_empty(), "Parameter should not be empty");
-            assert!(!rec.adjustment.is_empty(), "Adjustment should not be empty");
-            assert!(
-                !rec.description.is_empty(),
-                "Description should not be empty"
-            );
-        }
+        let entry = recs(FindingType::CornerEntryUndersteer, SetupProfile::Acc);
+        assert!(has(&entry, "Front Bump"));
+        assert!(has(&entry, "Rear Rebound"));
     }
 
     #[test]
-    fn test_corner_entry_understeer_recommendations() {
-        let engine = RecommendationEngine::new();
-        let recs = engine.get_recommendations(&FindingType::CornerEntryUndersteer);
-
-        // Should have multiple recommendations
-        assert!(recs.len() >= 5, "Should have at least 5 recommendations");
-
-        // Should include aerodynamics recommendations
-        let has_aero = recs
+    fn test_lmu_uses_garage_names() {
+        let entry = recs(FindingType::CornerEntryUndersteer, SetupProfile::Lmu);
+        assert!(has(&entry, "Front Anti-Sway Bar"));
+        assert!(has(&entry, "Front Slow Bump"));
+        let toe = entry
             .iter()
-            .any(|r| matches!(r.category, SetupCategory::Aerodynamics));
-        assert!(has_aero, "Should have aerodynamics recommendations");
+            .find(|r| r.parameter == "Front Toe In")
+            .unwrap();
+        assert!(toe.adjustment.starts_with("Reduce"));
 
-        // Should include suspension recommendations
-        let has_suspension = recs
+        let bottoming = recs(FindingType::BottomingOut, SetupProfile::Lmu);
+        assert!(has(&bottoming, "Packers"));
+        assert!(has(&bottoming, "Third Springs"));
+    }
+
+    #[test]
+    fn test_lmu_replaces_front_aero_with_rake() {
+        let mid = recs(FindingType::MidCornerUndersteer, SetupProfile::Lmu);
+        assert!(!mid.iter().any(|r| r.parameter.contains("Splitter")));
+        let rh = mid
             .iter()
-            .any(|r| matches!(r.category, SetupCategory::Suspension));
-        assert!(has_suspension, "Should have suspension recommendations");
+            .find(|r| r.parameter == "Front Ride Height")
+            .unwrap();
+        assert_eq!(rh.adjustment, "Reduce");
+    }
+
+    #[test]
+    fn test_lmu_offers_brake_migration_and_diff_power() {
+        let rear_lock = recs(FindingType::RearBrakeLock, SetupProfile::Lmu);
+        assert!(has(&rear_lock, "Brake Migration"));
+
+        let exit = recs(FindingType::CornerExitPowerOversteer, SetupProfile::Lmu);
+        assert!(has(&exit, "Differential Power"));
+        assert!(has(&exit, "Traction Control (TC)"));
+    }
+
+    #[test]
+    fn test_setup_category_equality_and_hash() {
+        use std::collections::HashSet;
+        assert_ne!(SetupCategory::Aerodynamics, SetupCategory::Suspension);
+        let set: HashSet<_> = [SetupCategory::Aerodynamics, SetupCategory::Aerodynamics].into();
+        assert_eq!(set.len(), 1);
+    }
+
+    #[test]
+    fn test_category_follows_parameter() {
+        let recs = recs(FindingType::CornerEntryUndersteer, SetupProfile::Generic);
+        let bias = recs.iter().find(|r| r.parameter == "Brake Bias").unwrap();
+        assert_eq!(bias.category, SetupCategory::Brakes);
+        let cats: std::collections::HashSet<_> = recs.iter().map(|r| r.category.clone()).collect();
+        assert!(cats.len() > 1);
     }
 
     #[test]
     fn test_tire_overheating_recommendations() {
-        let engine = RecommendationEngine::new();
-        let recs = engine.get_recommendations(&FindingType::TireOverheating);
-
-        // Should have tire management recommendations
-        let has_tire_mgmt = recs
-            .iter()
-            .any(|r| matches!(r.category, SetupCategory::TireManagement));
-        assert!(
-            has_tire_mgmt,
-            "Tire overheating should have tire management recommendations"
-        );
-
-        // Should recommend opening brake ducts
-        let has_brake_ducts = recs.iter().any(|r| r.parameter.contains("Brake Ducts"));
-        assert!(
-            has_brake_ducts,
-            "Should recommend adjusting brake ducts for tire overheating"
-        );
+        for profile in ALL_PROFILES {
+            let recs = recs(FindingType::TireOverheating, profile);
+            assert!(recs.iter().any(
+                |r| r.parameter == "Brake Ducts" && r.category == SetupCategory::TireManagement
+            ));
+        }
     }
 
     #[test]
     fn test_brake_lock_recommendations() {
-        let engine = RecommendationEngine::new();
-
-        // Front brake lock should recommend moving bias rearward
-        let front_recs = engine.get_recommendations(&FindingType::FrontBrakeLock);
-        let has_rearward_bias = front_recs
-            .iter()
-            .any(|r| r.parameter.contains("Brake Bias") && r.adjustment.contains("Rearward"));
-        assert!(
-            has_rearward_bias,
-            "Front brake lock should recommend moving bias rearward"
-        );
-
-        // Rear brake lock should recommend moving bias forward
-        let rear_recs = engine.get_recommendations(&FindingType::RearBrakeLock);
-        let has_forward_bias = rear_recs
-            .iter()
-            .any(|r| r.parameter.contains("Brake Bias") && r.adjustment.contains("Forward"));
-        assert!(
-            has_forward_bias,
-            "Rear brake lock should recommend moving bias forward"
-        );
+        for profile in ALL_PROFILES {
+            let front = recs(FindingType::FrontBrakeLock, profile);
+            assert!(
+                front
+                    .iter()
+                    .any(|r| r.parameter == "Brake Bias" && r.adjustment.contains("Rearward"))
+            );
+            let rear = recs(FindingType::RearBrakeLock, profile);
+            assert!(
+                rear.iter()
+                    .any(|r| r.parameter == "Brake Bias" && r.adjustment.contains("Forward"))
+            );
+        }
     }
 }
 
@@ -1156,7 +1297,7 @@ mod proptests {
     use super::*;
     use proptest::prelude::*;
 
-    fn antirollbar_finding_type() -> impl Strategy<Value = FindingType> {
+    fn finding_type() -> impl Strategy<Value = FindingType> {
         prop_oneof![
             Just(FindingType::CornerEntryUndersteer),
             Just(FindingType::CornerEntryOversteer),
@@ -1176,57 +1317,29 @@ mod proptests {
         ]
     }
 
+    fn profile() -> impl Strategy<Value = SetupProfile> {
+        prop_oneof![
+            Just(SetupProfile::Generic),
+            Just(SetupProfile::Acc),
+            Just(SetupProfile::Lmu),
+        ]
+    }
+
     // **Feature: setup-assistant, Property 7: Finding to recommendation mapping**
     // **Validates: Requirements 4.1**
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
 
         #[test]
-        fn prop_finding_to_recommendation_mapping(finding_type in antirollbar_finding_type()) {
+        fn prop_finding_to_recommendation_mapping(finding_type in finding_type(), profile in profile()) {
             let engine = RecommendationEngine::new();
-            let recommendations = engine.get_recommendations(&finding_type);
-
-            // Every finding type should have at least one recommendation
-            assert!(
+            let recommendations = engine.get_recommendations(&finding_type, profile);
+            prop_assert!(
                 !recommendations.is_empty(),
-                "Finding type {:?} should have at least one recommendation",
-                finding_type
+                "Finding type {:?} should have at least one recommendation for {}",
+                finding_type,
+                profile
             );
-        }
-    }
-
-    // **Feature: setup-assistant, Property 9: Recommendation grouping by category**
-    // **Validates: Requirements 4.4**
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-
-        #[test]
-        fn prop_recommendation_grouping_by_category(finding_type in antirollbar_finding_type()) {
-            let engine = RecommendationEngine::new();
-            let recommendations = engine.get_recommendations(&finding_type);
-
-            // All recommendations should be orderable by category
-            // We verify this by grouping them and ensuring no panics occur
-            use std::collections::HashMap;
-            let mut by_category: HashMap<String, Vec<&SetupRecommendation>> = HashMap::new();
-
-            for rec in &recommendations {
-                let category_key = format!("{:?}", rec.category);
-                by_category.entry(category_key).or_default().push(rec);
-            }
-
-            // Should have at least one category
-            assert!(
-                !by_category.is_empty(),
-                "Recommendations should be groupable by category"
-            );
-
-            // Each recommendation should have a valid category
-            for rec in &recommendations {
-                // Category should be one of the valid enum variants
-                // This is enforced by the type system, but we verify it's set
-                let _category = &rec.category;
-            }
         }
     }
 }

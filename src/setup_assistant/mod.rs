@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::telemetry::TelemetryData;
 
 pub mod recommendations;
-pub use recommendations::{RecommendationEngine, SetupRecommendation};
+pub use recommendations::{RecommendationEngine, SetupProfile, SetupRecommendation};
 
 #[cfg(test)]
 mod recommendation_tests;
@@ -136,6 +136,8 @@ pub struct SetupAssistant {
     confirmed_findings: HashSet<FindingType>,
     /// Engine for mapping findings to setup recommendations
     recommendation_engine: RecommendationEngine,
+    /// Game whose setup vocabulary recommendations are expressed in
+    setup_profile: SetupProfile,
 }
 
 impl SetupAssistant {
@@ -145,6 +147,7 @@ impl SetupAssistant {
             findings: HashMap::new(),
             confirmed_findings: HashSet::new(),
             recommendation_engine: RecommendationEngine::new(),
+            setup_profile: SetupProfile::default(),
         }
     }
 
@@ -161,6 +164,8 @@ impl SetupAssistant {
     /// - Classifies corner phase from telemetry state
     /// - Classifies slip by context (throttle/brake state)
     pub fn process_telemetry(&mut self, telemetry: &TelemetryData) {
+        self.setup_profile = telemetry.game_source.into();
+
         // Classify corner phase from telemetry state
         let corner_phase = Self::classify_corner_phase(telemetry);
 
@@ -453,11 +458,16 @@ impl SetupAssistant {
         for confirmed_finding in &self.confirmed_findings {
             let recommendations = self
                 .recommendation_engine
-                .get_recommendations(confirmed_finding);
+                .get_recommendations(confirmed_finding, self.setup_profile);
             all_recommendations.extend(recommendations);
         }
 
         all_recommendations
+    }
+
+    /// The game profile recommendations are currently tailored to.
+    pub fn setup_profile(&self) -> SetupProfile {
+        self.setup_profile
     }
 
     /// Get processed and prioritized recommendations for all confirmed findings.

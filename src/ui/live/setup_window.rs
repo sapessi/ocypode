@@ -1,6 +1,7 @@
 use egui::{Align, Color32, CornerRadius, Frame, IdSalt, Layout, RichText, Sense, ViewportCommand};
 
 use super::{DEFAULT_WINDOW_CORNER_RADIUS, LiveTelemetryApp};
+use crate::setup_assistant::SetupProfile;
 
 impl LiveTelemetryApp {
     /// Display the Setup Window viewport.
@@ -248,7 +249,10 @@ impl LiveTelemetryApp {
 
         // Display recommendations section header with improved spacing
         ui.add_space(5.0);
-        ui.heading("Setup Recommendations");
+        match self.setup_assistant.setup_profile() {
+            SetupProfile::Generic => ui.heading("Setup Recommendations"),
+            profile => ui.heading(format!("Setup Recommendations ({profile})")),
+        };
         ui.add_space(8.0);
 
         // Show priority info

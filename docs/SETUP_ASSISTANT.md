@@ -314,6 +314,20 @@ Different tracks emphasize different aspects:
 **Q: Does the Setup Assistant work with all games?**
 A: Yes, it works with any game supported by Ocypode (currently iRacing, ACC, and Le Mans Ultimate). However, some analyzers require specific telemetry fields that might not be available in all games.
 
+**Q: Are recommendations different per game?**
+A: The handling advice is shared, but each recommendation is translated into the game's garage vocabulary, and settings the game doesn't expose are left out. The game is detected from the incoming telemetry. Recommendations for iRacing use generic names because its setup options vary by car.
+
+| Concept | ACC | LMU |
+| :---- | :---- | :---- |
+| Front aero | Splitter | Not adjustable. Rake (front ride height) is suggested instead |
+| Slow dampers | Bump / Rebound | Slow Bump / Slow Rebound |
+| Anti-roll bars | Antirollbar | Anti-Sway Bar (can be *Detached*) |
+| Toe | Toe (negative = toe-out) | Toe In (negative = toe-out) |
+| Bottoming | Bumpstop Rate | Packers, Third Springs (Hypercar/LMP3) |
+| Differential | Preload only | Preload, Power lock (Hypercar/LMP2) |
+| Brake migration | Not available | Brake Migration (Hypercar) |
+| Brake ducts | Open / close | Tape-up: Open, 25%, 50%, 75% |
+
 **Q: Will this make me faster?**
 A: The Setup Assistant helps you optimize your car setup, which can improve lap times. However, driving skill is still the most important factor. Use this tool to eliminate setup-related issues so you can focus on improving your driving.
 
