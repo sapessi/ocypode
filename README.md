@@ -13,6 +13,7 @@ Ocypode supports telemetry from multiple racing simulations:
 
 - **iRacing** - Full support for all telemetry features
 - **Assetto Corsa Competizione (ACC)** - Full support for all telemetry features
+- **Le Mans Ultimate (LMU)** - Full support for all telemetry features, including yaw rate, orientation, ABS activation, and per-zone tire temperatures. Uses the game's built-in shared memory, so no plugin is needed: just make sure *Enable Plugins* is turned *ON* in the game's *Settings* > *Gameplay* page.
 
 Additional games can be added through the [simetry](https://github.com/adnanademovic/simetry) library.
 
@@ -42,7 +43,7 @@ I want Ocypode to remain a free, open-source tool
 
 ## Usage
 
-Ocypode's telemetry, alert, and setup windows will try to always stay on top of other windows. However, they cannot be over games running in full screen mode. Disable full screen for Ocypode's windows to be always visible. With **Assetto Corsa Competizione**, open the *options* menu, select *video*, and *disable* the first *FULLSCREEN* options. The game will still appear as full screen but it will allow other windows like Ocypode's over it.
+Ocypode's telemetry, alert, and setup windows will try to always stay on top of other windows. However, they cannot be over games running in full screen mode. Disable full screen for Ocypode's windows to be always visible. With **Assetto Corsa Competizione**, open the *options* menu, select *video*, and *disable* the first *FULLSCREEN* options. The game will still appear as full screen but it will allow other windows like Ocypode's over it. With **Le Mans Ultimate**, set the display mode to *Borderless* or *Windowed*.
 
 ## Development
 
@@ -69,6 +70,12 @@ To run Ocypode with live telemetry from Assetto Corsa Competizione:
 $ cargo run -- live --game acc
 ```
 
+To run Ocypode with live telemetry from Le Mans Ultimate:
+
+```sh
+$ cargo run -- live --game lmu
+```
+
 #### Saving Telemetry Data
 
 To save telemetry data to a file for later analysis:
@@ -92,7 +99,7 @@ $ cargo run -- load --input my_session.jsonl
 cargo run -- live [OPTIONS]
 
 Options:
-  -g, --game <GAME>        Racing simulation to connect to [possible values: iracing, acc]
+  -g, --game <GAME>        Racing simulation to connect to [possible values: iracing, acc, lmu]
   -w, --window <WINDOW>    History window size in seconds [default: 10]
   -o, --output <OUTPUT>    Optional file path to save telemetry data
   -h, --help              Print help

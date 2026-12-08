@@ -2,6 +2,7 @@ pub(crate) mod bottoming_out_analyzer;
 pub(crate) mod brake_lock_analyzer;
 pub(crate) mod collector;
 pub(crate) mod entry_oversteer_analyzer;
+pub(crate) mod lmu;
 pub(crate) mod mid_corner_analyzer;
 pub(crate) mod producer;
 pub(crate) mod scrub_analyzer;
@@ -19,9 +20,9 @@ use std::{
 
 pub use collector::collect_telemetry;
 
-/// For ACC, estimate optimal shift point as a percentage of max RPM
-/// Most cars benefit from shifting around 85-92% of max RPM for optimal power
-const ACC_OPTIMAL_SHIFT_PCT: f32 = 0.92;
+/// For games that don't report a shift point (ACC, LMU), estimate the optimal shift point as a
+/// percentage of max RPM. Most cars benefit from shifting around 85-92% of max RPM for optimal power
+const ESTIMATED_OPTIMAL_SHIFT_PCT: f32 = 0.92;
 use serde::{Deserialize, Serialize};
 use simetry::Moment;
 
@@ -173,6 +174,8 @@ pub struct TireInfo {
 pub enum GameSource {
     IRacing,
     ACC,
+    /// Le Mans Ultimate
+    LMU,
 }
 
 /// Intermediate telemetry representation that captures all possible telemetry data points
@@ -528,7 +531,7 @@ impl TelemetryData {
             .or_else(|| {
                 // ACC doesn't provide shift_point through simetry API
                 // Estimate optimal shift point as percentage of max RPM
-                max_engine_rpm.map(|max_rpm| max_rpm * ACC_OPTIMAL_SHIFT_PCT)
+                max_engine_rpm.map(|max_rpm| max_rpm * ESTIMATED_OPTIMAL_SHIFT_PCT)
             });
 
         // Extract inputs directly from ACC physics data

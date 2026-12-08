@@ -3708,8 +3708,7 @@ checksum = "e320a6c5ad31d271ad523dcf3ad13e2767ad8b1cb8f047f75a8aeaf8da139da2"
 [[package]]
 name = "simetry"
 version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "448ffd4c69b2ccd8541219e0152f4b6174a47c14589103ff95145770ca4d2888"
+source = "git+https://github.com/sapessi/simetry.git?branch=lemans#a98df529b2aba6054cb9126dcbb5cf6f90d2dc79"
 dependencies = [
  "anyhow",
  "async-trait",

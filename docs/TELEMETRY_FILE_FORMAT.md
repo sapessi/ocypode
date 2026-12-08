@@ -45,7 +45,7 @@ All fields use explicit unit suffixes for clarity:
 |-------|------|-------------|
 | `point_no` | `usize` | Sequential point number |
 | `timestamp_ms` | `u128` | Unix timestamp in milliseconds |
-| `game_source` | `GameSource` | Source game ("IRacing" or "ACC") |
+| `game_source` | `GameSource` | Source game ("IRacing", "ACC" or "LMU") |
 | `gear` | `Option<i8>` | Current gear (-1 for reverse, 0 for neutral, 1+ for forward gears) |
 | `speed_mps` | `Option<f32>` | Speed in meters per second |
 | `engine_rpm` | `Option<f32>` | Engine RPM |
@@ -116,7 +116,7 @@ Contains session metadata when a new session is detected.
 | `track_configuration` | `String` | Track configuration/layout |
 | `max_steering_angle` | `f32` | Maximum steering angle in degrees |
 | `track_length` | `String` | Track length (formatted string) |
-| `game_source` | `GameSource` | Source game ("IRacing" or "ACC") |
+| `game_source` | `GameSource` | Source game ("IRacing", "ACC" or "LMU") |
 | `we_series_id` | `Option<i32>` | iRacing series ID (iRacing only) |
 | `we_session_id` | `Option<i32>` | iRacing session ID (iRacing only) |
 | `we_season_id` | `Option<i32>` | iRacing season ID (iRacing only) |
@@ -129,6 +129,7 @@ The `game_source` field is **always present** in both `DataPoint` and `SessionCh
 
 - `"IRacing"`: Data from iRacing
 - `"ACC"`: Data from Assetto Corsa Competizione
+- `"LMU"`: Data from Le Mans Ultimate
 
 This allows analysis tools to:
 1. Apply game-specific processing logic

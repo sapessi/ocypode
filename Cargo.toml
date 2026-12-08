@@ -41,8 +41,8 @@ serde-jsonlines = "0.7.0"
 # Other utilities
 simple_moving_average = "1.0.2"
 snafu = "0.8.5"
-simetry = { version = "0.2.3", default-features = false }
-tokio = { version = "1", features = ["rt"] }
+simetry = { git = "https://github.com/sapessi/simetry.git", branch = "lemans", default-features = false }
+tokio = { version = "1", features = ["rt", "time"] }
 uom = "0.34"
 itertools = "0.14.0"
 dirs = "6.0.0"

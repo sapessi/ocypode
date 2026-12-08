@@ -361,7 +361,7 @@ const DEFAULT_SHORT_SHIFT_SENSITIVITY: f32 = 100.0;  // RPM tolerance below opti
 **Telemetry Requirements**:
 - `gear`: Current gear number
 - `engine_rpm`: Current engine RPM
-- `shift_point_rpm`: Optimal shift point (provided by iRacing, estimated for ACC)
+- `shift_point_rpm`: Optimal shift point (provided by iRacing, estimated for ACC and LMU)
 
 **Classification**: Not mapped to setup issues (shifting technique, not setup)
 

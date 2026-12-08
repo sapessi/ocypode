@@ -2,7 +2,7 @@
 
 ## Overview
 
-The Setup Assistant is a real-time telemetry analysis feature that helps you optimize your car setup in Assetto Corsa Competizione (ACC) and iRacing. It automatically detects handling issues during your driving sessions and provides specific setup recommendations based on proven setup methodology.
+The Setup Assistant is a real-time telemetry analysis feature that helps you optimize your car setup in Assetto Corsa Competizione (ACC), Le Mans Ultimate (LMU), and iRacing. It automatically detects handling issues during your driving sessions and provides specific setup recommendations based on proven setup methodology.
 
 ## How It Works
 
@@ -312,7 +312,7 @@ Different tracks emphasize different aspects:
 ## Frequently Asked Questions
 
 **Q: Does the Setup Assistant work with all games?**
-A: Yes, it works with any game supported by Ocypode (currently iRacing and ACC). However, some analyzers require specific telemetry fields that might not be available in all games.
+A: Yes, it works with any game supported by Ocypode (currently iRacing, ACC, and Le Mans Ultimate). However, some analyzers require specific telemetry fields that might not be available in all games.
 
 **Q: Will this make me faster?**
 A: The Setup Assistant helps you optimize your car setup, which can improve lap times. However, driving skill is still the most important factor. Use this tool to eliminate setup-related issues so you can focus on improving your driving.

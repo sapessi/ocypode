@@ -10,7 +10,7 @@ use clap::{Parser, Subcommand, ValueEnum, arg};
 use egui::Vec2;
 use errors::OcypodeError;
 #[cfg(windows)]
-use telemetry::producer::{ACCTelemetryProducer, IRacingTelemetryProducer};
+use telemetry::producer::{ACCTelemetryProducer, IRacingTelemetryProducer, LMUTelemetryProducer};
 use ui::analysis::TelemetryAnalysisApp;
 use ui::live::{HISTORY_SECONDS, LiveTelemetryApp, config::AppConfig};
 
@@ -21,6 +21,8 @@ enum GameSource {
     IRacing,
     #[value(name = "acc")]
     ACC,
+    #[value(name = "lmu")]
+    LMU,
 }
 
 // OcypodeError is now defined in errors.rs
@@ -55,7 +57,7 @@ fn live(window_size: usize, output: Option<PathBuf>, game: GameSource) -> Result
     #[cfg(not(windows))]
     {
         eprintln!("Error: Live telemetry is only supported on Windows");
-        eprintln!("Supported games: iracing, acc");
+        eprintln!("Supported games: iracing, acc, lmu");
         return Err(OcypodeError::TelemetryProducerError {
             description: "Live telemetry is only supported on Windows".to_string(),
         });
@@ -94,6 +96,14 @@ fn live(window_size: usize, output: Option<PathBuf>, game: GameSource) -> Result
                             Some(telemetry_writer_tx),
                         )
                     }
+                    GameSource::LMU => {
+                        let telemetry_producer = LMUTelemetryProducer::default();
+                        telemetry::collect_telemetry(
+                            telemetry_producer,
+                            telemtry_tx,
+                            Some(telemetry_writer_tx),
+                        )
+                    }
                 };
 
                 if let Err(e) = result {
@@ -119,6 +129,10 @@ fn live(window_size: usize, output: Option<PathBuf>, game: GameSource) -> Result
                     }
                     GameSource::ACC => {
                         let telemetry_producer = ACCTelemetryProducer::default();
+                        telemetry::collect_telemetry(telemetry_producer, telemtry_tx, None)
+                    }
+                    GameSource::LMU => {
+                        let telemetry_producer = LMUTelemetryProducer::default();
                         telemetry::collect_telemetry(telemetry_producer, telemtry_tx, None)
                     }
                 };

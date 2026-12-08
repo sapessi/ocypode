@@ -360,6 +360,124 @@ impl TelemetryProducer for ACCTelemetryProducer {
     }
 }
 
+/// Telemetry producer for Le Mans Ultimate.
+///
+/// Reads LMU's built-in shared memory interface through simetry; no plugin is required, but
+/// "Enable Plugins" must be turned on in the game's Settings -> Gameplay page.
+#[cfg(windows)]
+#[allow(unused)]
+pub(crate) struct LMUTelemetryProducer {
+    client: Option<simetry::le_mans_ultimate::Client>,
+    runtime: tokio::runtime::Runtime,
+    retry_wait_ms: u64,
+    point_no: usize,
+}
+
+#[cfg(windows)]
+impl Default for LMUTelemetryProducer {
+    fn default() -> Self {
+        LMUTelemetryProducer::new(CONN_RETRY_WAIT_MS)
+    }
+}
+
+#[cfg(windows)]
+#[allow(unused)]
+impl LMUTelemetryProducer {
+    pub fn new(retry_wait_ms: u64) -> Self {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("Could not create tokio runtime for the LMU client");
+        Self {
+            client: None,
+            runtime,
+            retry_wait_ms,
+            point_no: 0,
+        }
+    }
+
+    fn next_state(&mut self) -> Result<simetry::le_mans_ultimate::SimState, OcypodeError> {
+        let client = self
+            .client
+            .as_mut()
+            .ok_or(OcypodeError::TelemetryProducerError {
+                description: "The LMU connection is not initialized, call start() first."
+                    .to_string(),
+            })?;
+        self.runtime
+            .block_on(client.next_sim_state())
+            .ok_or_else(|| {
+                error!("LMU: Could not retrieve state - game may have closed");
+                OcypodeError::TelemetryProducerError {
+                    description: "Could not retrieve LMU state".to_string(),
+                }
+            })
+    }
+}
+
+#[cfg(windows)]
+impl TelemetryProducer for LMUTelemetryProducer {
+    fn start(&mut self) -> Result<(), OcypodeError> {
+        use log::info;
+
+        info!("LMU: Starting connection to shared memory...");
+        let retry_delay = Duration::from_millis(self.retry_wait_ms);
+        let client = self
+            .runtime
+            .block_on(simetry::le_mans_ultimate::Client::connect(retry_delay));
+        self.client = Some(client);
+        info!("LMU: Connection established successfully");
+        Ok(())
+    }
+
+    fn session_info(&mut self) -> Result<SessionInfo, OcypodeError> {
+        use super::lmu::{max_steering_angle_rad, track_length_km};
+
+        let state = self.next_state()?;
+        let scoring_info = &state.scoring.scoring_info;
+
+        // An empty track name means no track is loaded yet (main menus).
+        if scoring_info.track_name.is_empty() {
+            return Err(OcypodeError::TelemetryProducerError {
+                description: "LMU: No active session".to_string(),
+            });
+        }
+
+        let max_steering_angle = state
+            .player_telemetry()
+            .and_then(|t| max_steering_angle_rad(t.physical_steering_wheel_range))
+            .unwrap_or(MAX_STEERING_ANGLE_DEFAULT);
+
+        Ok(SessionInfo {
+            track_name: scoring_info.track_name.clone(),
+            track_configuration: String::new(),
+            max_steering_angle,
+            track_length: track_length_km(scoring_info.lap_dist),
+            game_source: GameSource::LMU,
+            we_series_id: None,
+            // Session type (practice, qualifying, race...), used to detect session changes
+            we_session_id: Some(scoring_info.session),
+            we_season_id: None,
+            we_sub_session_id: None,
+            we_league_id: None,
+        })
+    }
+
+    fn telemetry(&mut self) -> Result<TelemetryData, OcypodeError> {
+        if self.point_no == usize::MAX {
+            self.point_no = 0;
+        }
+        self.point_no += 1;
+
+        let state = self.next_state()?;
+        Ok(TelemetryData::from_lmu_state(&state, self.point_no))
+    }
+
+    fn game_source(&self) -> GameSource {
+        GameSource::LMU
+    }
+}
+
 /// A mock telemetry producer for testing and offline analysis.
 ///
 /// MockTelemetryProducer allows the application to work with pre-recorded telemetry data
