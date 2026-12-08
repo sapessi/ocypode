@@ -1,23 +1,19 @@
 use std::sync::Arc;
 
-use egui::{Button, Color32, CornerRadius, Frame, IdSalt, Layout, Sense, Vec2b, ViewportCommand};
+use egui::{Button, Color32, IdSalt, Layout, Sense, Vec2b, ViewportCommand};
 use egui_plot::{Line, PlotPoints};
 
 use crate::ui::stroke_shade;
 
 use super::{
-    DEFAULT_BUTTON_CORNER_RADIUS, DEFAULT_WINDOW_CORNER_RADIUS, LiveTelemetryApp, PALETTE_ORANGE,
+    DEFAULT_BUTTON_CORNER_RADIUS, LiveTelemetryApp, PALETTE_ORANGE, body_frame, header_frame,
 };
 
 impl LiveTelemetryApp {
     pub(crate) fn telemetry_view(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         egui::Panel::top("settings")
             .min_size(30.)
-            .frame(Frame::new().corner_radius(CornerRadius {
-                nw: DEFAULT_WINDOW_CORNER_RADIUS,
-                ne: DEFAULT_WINDOW_CORNER_RADIUS,
-                ..Default::default()
-            }))
+            .frame(header_frame())
             .show(ui, |ui| {
                 let drag_sense = ui.interact(
                     ui.max_rect(),
@@ -86,11 +82,7 @@ impl LiveTelemetryApp {
             });
 
         egui::CentralPanel::default()
-            .frame(Frame::new().corner_radius(CornerRadius {
-                sw: DEFAULT_WINDOW_CORNER_RADIUS,
-                se: DEFAULT_WINDOW_CORNER_RADIUS,
-                ..Default::default()
-            }))
+            .frame(body_frame())
             .show(ui, |ui| {
                 if self.telemetry_points.is_empty() {
                     ui.label(

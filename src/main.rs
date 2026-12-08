@@ -157,7 +157,12 @@ fn live(window_size: usize, output: Option<PathBuf>, game: GameSource) -> Result
         });
         let telemetry_window_position = app_config.telemetry_window_position.clone();
 
-        let mut native_options = eframe::NativeOptions::default();
+        let mut native_options = eframe::NativeOptions {
+            // wgpu surfaces on Windows (DX12/Vulkan) are opaque-only, which
+            // breaks the semi-transparent overlay windows. glow keeps the alpha.
+            renderer: eframe::Renderer::Glow,
+            ..Default::default()
+        };
         native_options.viewport = native_options
             .viewport
             .with_always_on_top()

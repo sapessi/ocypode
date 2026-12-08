@@ -6,7 +6,9 @@ pub(crate) mod telemetry_view;
 use std::{collections::VecDeque, sync::mpsc::Receiver, time::SystemTime};
 
 use config::AppConfig;
-use egui::{Color32, ViewportBuilder, ViewportId, Visuals, style::Widgets};
+use egui::{
+    Color32, CornerRadius, Frame, Theme, ViewportBuilder, ViewportId, Visuals, style::Widgets,
+};
 use log::error;
 
 use crate::setup_assistant::SetupAssistant;
@@ -27,6 +29,36 @@ pub(crate) const PALETTE_ORANGE: Color32 = Color32::from_rgb(242, 97, 63);
 const DEFAULT_BUTTON_CORNER_RADIUS: u8 = 4;
 const DEFAULT_WINDOW_CORNER_RADIUS: u8 = 10;
 const DEFAULT_WINDOW_TRANSPARENCY: u8 = 191;
+
+/// Semi-transparent grey background shared by every live window.
+///
+/// eframe only applies `App::clear_color` to the root viewport (child viewports
+/// are cleared to fully transparent), so the background is painted by the
+/// panel frames instead, which works the same in every viewport.
+pub(crate) const WINDOW_FILL: Color32 = Color32::from_rgba_unmultiplied_const(
+    PALETTE_BLACK.r(),
+    PALETTE_BLACK.g(),
+    PALETTE_BLACK.b(),
+    DEFAULT_WINDOW_TRANSPARENCY,
+);
+
+/// Frame for the top (header) panel of a live window.
+pub(crate) fn header_frame() -> Frame {
+    Frame::new().fill(WINDOW_FILL).corner_radius(CornerRadius {
+        nw: DEFAULT_WINDOW_CORNER_RADIUS,
+        ne: DEFAULT_WINDOW_CORNER_RADIUS,
+        ..Default::default()
+    })
+}
+
+/// Frame for the main (body) panel of a live window.
+pub(crate) fn body_frame() -> Frame {
+    Frame::new().fill(WINDOW_FILL).corner_radius(CornerRadius {
+        sw: DEFAULT_WINDOW_CORNER_RADIUS,
+        se: DEFAULT_WINDOW_CORNER_RADIUS,
+        ..Default::default()
+    })
+}
 
 /// `LiveTelemetryApp` is an application that displays live telemetry data in a graphical interface.
 ///
@@ -64,12 +96,7 @@ impl LiveTelemetryApp {
             extreme_bg_color: PALETTE_BROWN,
             panel_fill: PALETTE_BLACK,
             button_frame: true,
-            window_fill: Color32::from_rgba_premultiplied(
-                PALETTE_BLACK.r(),
-                PALETTE_BLACK.g(),
-                PALETTE_BLACK.b(),
-                DEFAULT_WINDOW_TRANSPARENCY,
-            ),
+            window_fill: WINDOW_FILL,
             widgets: Widgets::dark(),
             grid: egui::style::GridStyle {
                 striped: false,
@@ -81,6 +108,8 @@ impl LiveTelemetryApp {
             },
             ..Default::default()
         };
+        // Pin the dark theme so every viewport uses these visuals regardless of the OS theme
+        cc.egui_ctx.set_theme(Theme::Dark);
         cc.egui_ctx.set_visuals(default_visuals);
 
         let window_size_points = app_config.window_size_s * (1000 / app_config.refresh_rate_ms);
@@ -104,16 +133,11 @@ impl LiveTelemetryApp {
 
 impl eframe::App for LiveTelemetryApp {
     fn clear_color(&self, _visuals: &Visuals) -> [f32; 4] {
-        Color32::from_rgba_unmultiplied(
-            PALETTE_BLACK.r(),
-            PALETTE_BLACK.g(),
-            PALETTE_BLACK.b(),
-            DEFAULT_WINDOW_TRANSPARENCY,
-        )
-        .to_normalized_gamma_f32()
+        // Fully transparent: the background comes from the panel frames (see `WINDOW_FILL`)
+        [0.0; 4]
     }
 
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Save setup assistant state to config before exiting
         self.app_config.setup_assistant_findings =
             self.setup_assistant.get_findings_for_persistence().clone();

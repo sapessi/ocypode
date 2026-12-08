@@ -1,18 +1,14 @@
-use egui::{Align, Button, CornerRadius, Frame, IdSalt, Layout, Sense, ViewportCommand};
+use egui::{Align, Button, IdSalt, Layout, Sense, ViewportCommand};
 
 use crate::ui::{Alert, DefaultAlert};
 
-use super::{DEFAULT_WINDOW_CORNER_RADIUS, LiveTelemetryApp, config::AlertsLayout};
+use super::{LiveTelemetryApp, body_frame, config::AlertsLayout, header_frame};
 
 impl LiveTelemetryApp {
     pub(crate) fn alerts_view(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         egui::Panel::top("Controls")
             .min_size(30.)
-            .frame(Frame::new().corner_radius(CornerRadius {
-                nw: DEFAULT_WINDOW_CORNER_RADIUS,
-                ne: DEFAULT_WINDOW_CORNER_RADIUS,
-                ..Default::default()
-            }))
+            .frame(header_frame())
             .show(ui, |ui| {
                 let drag_sense = ui.interact(
                     ui.max_rect(),
@@ -52,11 +48,7 @@ impl LiveTelemetryApp {
                 }
             });
         egui::CentralPanel::default()
-            .frame(Frame::new().corner_radius(CornerRadius {
-                sw: DEFAULT_WINDOW_CORNER_RADIUS,
-                se: DEFAULT_WINDOW_CORNER_RADIUS,
-                ..Default::default()
-            }))
+            .frame(body_frame())
             .show(ui, |ui| match self.app_config.alerts_layout {
                 AlertsLayout::Vertical => {
                     ui.with_layout(Layout::top_down(Align::TOP), |ui| {

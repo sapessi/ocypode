@@ -1,6 +1,6 @@
-use egui::{Align, Color32, CornerRadius, Frame, IdSalt, Layout, RichText, Sense, ViewportCommand};
+use egui::{Align, Color32, IdSalt, Layout, RichText, Sense, ViewportCommand};
 
-use super::{DEFAULT_WINDOW_CORNER_RADIUS, LiveTelemetryApp};
+use super::{LiveTelemetryApp, body_frame, header_frame};
 use crate::setup_assistant::SetupProfile;
 
 impl LiveTelemetryApp {
@@ -21,11 +21,7 @@ impl LiveTelemetryApp {
         // Top panel with draggable area for repositioning
         egui::Panel::top("setup_controls")
             .min_size(30.)
-            .frame(Frame::new().corner_radius(CornerRadius {
-                nw: DEFAULT_WINDOW_CORNER_RADIUS,
-                ne: DEFAULT_WINDOW_CORNER_RADIUS,
-                ..Default::default()
-            }))
+            .frame(header_frame())
             .show(ui, |ui| {
                 // Make the entire top panel draggable
                 let drag_sense = ui.interact(
@@ -76,11 +72,7 @@ impl LiveTelemetryApp {
 
         // Central panel with findings and recommendations
         egui::CentralPanel::default()
-            .frame(Frame::new().corner_radius(CornerRadius {
-                sw: DEFAULT_WINDOW_CORNER_RADIUS,
-                se: DEFAULT_WINDOW_CORNER_RADIUS,
-                ..Default::default()
-            }))
+            .frame(body_frame())
             .show(ui, |ui| {
                 self.show_findings_list(ui);
             });

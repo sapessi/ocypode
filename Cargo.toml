@@ -27,7 +27,8 @@ clap = { version = "4.5.53", features = [ "derive" ] }
 ctrlc = "3.4.5"
 
 # gui framework
-eframe = "0.38.0"
+# glow: the default wgpu renderer has no transparent windows on Windows
+eframe = { version = "0.38.0", features = ["glow"] }
 egui = "0.38.0"
 egui_extras = { version = "0.38.0", features = ["all_loaders"] }
 egui_plot = "0.39.0"
