@@ -146,7 +146,7 @@ impl LiveTelemetryApp {
                 // Sort findings by occurrence count (most frequent first)
                 // This provides a stable ordering that helps maintain context during updates
                 let mut findings_vec = findings;
-                findings_vec.sort_by(|a, b| b.1.occurrence_count.cmp(&a.1.occurrence_count));
+                findings_vec.sort_by_key(|a| std::cmp::Reverse(a.1.occurrence_count));
 
                 // Track which finding was clicked (if any)
                 let mut clicked_finding: Option<crate::setup_assistant::FindingType> = None;

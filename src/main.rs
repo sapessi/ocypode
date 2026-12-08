@@ -6,7 +6,7 @@ mod writer;
 
 use std::{path::PathBuf, sync::mpsc, thread};
 
-use clap::{Parser, Subcommand, ValueEnum, arg};
+use clap::{Parser, Subcommand, ValueEnum};
 use egui::Vec2;
 use errors::OcypodeError;
 #[cfg(windows)]
