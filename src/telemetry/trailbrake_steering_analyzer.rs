@@ -47,7 +47,9 @@ impl TelemetryAnalyzer for TrailbrakeSteeringAnalyzer {
         }
 
         // we are braking... measure steering angle
-        if brake > self.min_trailbraking_pct && steering_pct > self.max_trailbraking_steering_angle
+        // steering is signed (-1.0 left to 1.0 right): check both directions
+        if brake > self.min_trailbraking_pct
+            && steering_pct.abs() > self.max_trailbraking_steering_angle
         {
             output.push(super::TelemetryAnnotation::TrailbrakeSteering {
                 cur_trailbrake_steering: steering_pct,
@@ -81,6 +83,43 @@ mod tests {
         let mut analyzer = default_analyzer();
         let telemetry_data = TelemetryData {
             brake: Some(0.1),
+            ..create_default_telemetry()
+        };
+        let session_info = SessionInfo {
+            max_steering_angle: 0.5,
+            ..Default::default()
+        };
+        assert!(analyzer.analyze(&telemetry_data, &session_info).is_empty());
+    }
+
+    #[test]
+    fn test_fires_for_both_steering_directions() {
+        let session_info = SessionInfo {
+            max_steering_angle: 0.5,
+            ..Default::default()
+        };
+        for steering_pct in [0.3, -0.3] {
+            let mut analyzer = default_analyzer();
+            let telemetry_data = TelemetryData {
+                brake: Some(0.5),
+                speed_mps: Some(30.0),
+                steering_pct: Some(steering_pct),
+                steering_angle_rad: Some(steering_pct * 0.5),
+                ..create_default_telemetry()
+            };
+            let annotations = analyzer.analyze(&telemetry_data, &session_info);
+            assert_eq!(annotations.len(), 1, "steering {steering_pct} should fire");
+        }
+    }
+
+    #[test]
+    fn test_doesnt_fire_when_straight() {
+        let mut analyzer = default_analyzer();
+        let telemetry_data = TelemetryData {
+            brake: Some(0.9),
+            speed_mps: Some(30.0),
+            steering_pct: Some(-0.02),
+            steering_angle_rad: Some(-0.01),
             ..create_default_telemetry()
         };
         let session_info = SessionInfo {
