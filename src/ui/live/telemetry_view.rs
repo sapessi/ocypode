@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use egui::{Button, Color32, CornerRadius, Frame, Id, Layout, Sense, Vec2b, ViewportCommand};
+use egui::{Button, Color32, CornerRadius, Frame, IdSalt, Layout, Sense, Vec2b, ViewportCommand};
 use egui_plot::{Line, PlotPoints};
 
 use crate::ui::stroke_shade;
@@ -10,16 +10,20 @@ use super::{
 };
 
 impl LiveTelemetryApp {
-    pub(crate) fn telemetry_view(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::TopBottomPanel::top("settings")
-            .min_height(30.)
+    pub(crate) fn telemetry_view(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::Panel::top("settings")
+            .min_size(30.)
             .frame(Frame::new().corner_radius(CornerRadius {
                 nw: DEFAULT_WINDOW_CORNER_RADIUS,
                 ne: DEFAULT_WINDOW_CORNER_RADIUS,
                 ..Default::default()
             }))
-            .show(ctx, |ui| {
-                let drag_sense = ui.interact(ui.max_rect(), Id::new("window-drag"), Sense::drag());
+            .show(ui, |ui| {
+                let drag_sense = ui.interact(
+                    ui.max_rect(),
+                    ui.scope_id().with(IdSalt::new("window-drag")),
+                    Sense::drag(),
+                );
                 if drag_sense.dragged() {
                     ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
                 }
@@ -75,7 +79,7 @@ impl LiveTelemetryApp {
                             )
                             .clicked()
                         {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     });
                 });
@@ -87,7 +91,13 @@ impl LiveTelemetryApp {
                 se: DEFAULT_WINDOW_CORNER_RADIUS,
                 ..Default::default()
             }))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
+                if self.telemetry_points.is_empty() {
+                    ui.label(
+                        "Waiting for fresh car telemetry. Unpause the session and enter the car.",
+                    );
+                }
+
                 let plot = egui_plot::Plot::new("measurements")
                     .allow_drag(false)
                     .allow_scroll(false)
@@ -141,6 +151,6 @@ impl LiveTelemetryApp {
                 });
             });
         // make it always repaint. TODO: can we slow down here?
-        ctx.request_repaint();
+        ui.ctx().request_repaint();
     }
 }

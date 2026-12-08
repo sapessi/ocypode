@@ -11,6 +11,8 @@ const CONN_RETRY_WAIT_MS: u64 = 200;
 #[allow(unused)]
 const MAX_STEERING_ANGLE_DEFAULT: f32 = std::f32::consts::PI;
 pub(crate) const CONN_RETRY_MAX_WAIT_S: u64 = 600;
+#[cfg(windows)]
+const LMU_STATE_WAIT_WARNING_AFTER: Duration = Duration::from_secs(5);
 
 /// A trait for producing telemetry data from racing simulation games.
 ///
@@ -404,14 +406,33 @@ impl LMUTelemetryProducer {
                 description: "The LMU connection is not initialized, call start() first."
                     .to_string(),
             })?;
-        self.runtime
-            .block_on(client.next_sim_state())
-            .ok_or_else(|| {
-                error!("LMU: Could not retrieve state - game may have closed");
-                OcypodeError::TelemetryProducerError {
-                    description: "Could not retrieve LMU state".to_string(),
+        let mut waiting_warning_logged = false;
+        loop {
+            let state_result = self.runtime.block_on(async {
+                tokio::time::timeout(LMU_STATE_WAIT_WARNING_AFTER, client.next_sim_state()).await
+            });
+            match state_result {
+                Ok(Some(state)) => {
+                    if waiting_warning_logged {
+                        log::info!("LMU: Fresh shared-memory telemetry resumed");
+                    }
+                    return Ok(state);
                 }
-            })
+                Ok(None) => {
+                    error!("LMU: Could not retrieve state - game may have closed");
+                    return Err(OcypodeError::TelemetryProducerError {
+                        description: "Could not retrieve LMU state".to_string(),
+                    });
+                }
+                Err(_) if !waiting_warning_logged => {
+                    log::warn!(
+                        "LMU: No fresh shared-memory data for 5 seconds. LMU pauses data updates in menus or while paused; unpause and enter the car, and confirm Settings > Gameplay > Enable Plugins is on."
+                    );
+                    waiting_warning_logged = true;
+                }
+                Err(_) => {}
+            }
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-use egui::{Align, Color32, CornerRadius, Frame, Id, Layout, RichText, Sense, ViewportCommand};
+use egui::{Align, Color32, CornerRadius, Frame, IdSalt, Layout, RichText, Sense, ViewportCommand};
 
 use super::{DEFAULT_WINDOW_CORNER_RADIUS, LiveTelemetryApp};
 
@@ -16,19 +16,22 @@ impl LiveTelemetryApp {
     /// - Uses same visual styling as alerts window
     /// - Supports draggable repositioning
     /// - Maintains consistent UI design
-    pub(crate) fn setup_window(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    pub(crate) fn setup_window(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Top panel with draggable area for repositioning
-        egui::TopBottomPanel::top("setup_controls")
-            .min_height(30.)
+        egui::Panel::top("setup_controls")
+            .min_size(30.)
             .frame(Frame::new().corner_radius(CornerRadius {
                 nw: DEFAULT_WINDOW_CORNER_RADIUS,
                 ne: DEFAULT_WINDOW_CORNER_RADIUS,
                 ..Default::default()
             }))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 // Make the entire top panel draggable
-                let drag_sense =
-                    ui.interact(ui.max_rect(), Id::new("setup-window-drag"), Sense::drag());
+                let drag_sense = ui.interact(
+                    ui.max_rect(),
+                    ui.scope_id().with(IdSalt::new("setup-window-drag")),
+                    Sense::drag(),
+                );
                 if drag_sense.dragged() {
                     ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
                 }
@@ -77,7 +80,7 @@ impl LiveTelemetryApp {
                 se: DEFAULT_WINDOW_CORNER_RADIUS,
                 ..Default::default()
             }))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 self.show_findings_list(ui);
             });
     }

@@ -27,11 +27,10 @@ clap = { version = "4.5.53", features = [ "derive" ] }
 ctrlc = "3.4.5"
 
 # gui framework
-eframe = "0.33.2"
-egui = "0.33.2"
-egui_extras = { version = "0.33.2", features = ["all_loaders"] }
-egui_plot = "0.34.0"
-egui-dropdown = { git="https://github.com/sapessi/egui-dropdown.git", branch="egui-0.33" }
+eframe = "0.38.0"
+egui = "0.38.0"
+egui_extras = { version = "0.38.0", features = ["all_loaders"] }
+egui_plot = "0.39.0"
 
 # serialization
 serde = "1.0.217"

@@ -71,7 +71,14 @@ impl LiveTelemetryApp {
                 DEFAULT_WINDOW_TRANSPARENCY,
             ),
             widgets: Widgets::dark(),
-            striped: false,
+            grid: egui::style::GridStyle {
+                striped: false,
+                ..Default::default()
+            },
+            table: egui::style::TableStyle {
+                striped: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         cc.egui_ctx.set_visuals(default_visuals);
@@ -96,7 +103,17 @@ impl LiveTelemetryApp {
 }
 
 impl eframe::App for LiveTelemetryApp {
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn clear_color(&self, _visuals: &Visuals) -> [f32; 4] {
+        Color32::from_rgba_unmultiplied(
+            PALETTE_BLACK.r(),
+            PALETTE_BLACK.g(),
+            PALETTE_BLACK.b(),
+            DEFAULT_WINDOW_TRANSPARENCY,
+        )
+        .to_normalized_gamma_f32()
+    }
+
+    fn on_exit(&mut self) {
         // Save setup assistant state to config before exiting
         self.app_config.setup_assistant_findings =
             self.setup_assistant.get_findings_for_persistence().clone();
@@ -110,8 +127,9 @@ impl eframe::App for LiveTelemetryApp {
         }
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui_extras::install_image_loaders(ctx);
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        egui_extras::install_image_loaders(&ctx);
 
         // read telemetry to window
         let start_refresh = SystemTime::now();
@@ -156,7 +174,7 @@ impl eframe::App for LiveTelemetryApp {
             }
         }
 
-        self.telemetry_view(ctx, _frame);
+        self.telemetry_view(ui, frame);
 
         // open separate alerts viewport
         if self.app_config.show_alerts {
@@ -168,12 +186,12 @@ impl eframe::App for LiveTelemetryApp {
                     .with_transparent(true)
                     .with_position(self.app_config.alert_window_position.clone())
                     .with_inner_size(self.app_config.alerts_layout.window_size()),
-                |ctx, class| {
+                |ui, class| {
                     assert!(
                         class == egui::ViewportClass::Immediate,
                         "This egui backend doesn't support multiple viewports"
                     );
-                    self.alerts_view(ctx, _frame);
+                    self.alerts_view(ui, frame);
                 },
             );
         }
@@ -188,12 +206,12 @@ impl eframe::App for LiveTelemetryApp {
                     .with_transparent(true)
                     .with_position(self.app_config.setup_window_position.clone())
                     .with_inner_size([400.0, 600.0]),
-                |ctx, class| {
+                |ui, class| {
                     assert!(
                         class == egui::ViewportClass::Immediate,
                         "This egui backend doesn't support multiple viewports"
                     );
-                    self.setup_window(ctx, _frame);
+                    self.setup_window(ui, frame);
                 },
             );
         }

@@ -4,7 +4,6 @@ use egui::{
     Align, Color32, Direction, Frame, Label, Layout, Margin, RichText, Ui, Vec2b, Visuals,
     style::Widgets,
 };
-use egui_dropdown::DropDownBox;
 use egui_plot::{Legend, Line, PlotPoints, Points};
 use itertools::Itertools;
 
@@ -61,7 +60,14 @@ impl<'file> TelemetryAnalysisApp<'file> {
             button_frame: true,
             window_fill: PALETTE_BLACK,
             widgets: Widgets::dark(),
-            striped: false,
+            grid: egui::style::GridStyle {
+                striped: false,
+                ..Default::default()
+            },
+            table: egui::style::TableStyle {
+                striped: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         cc.egui_ctx.set_visuals(default_visuals);
@@ -87,15 +93,17 @@ impl<'file> TelemetryAnalysisApp<'file> {
                 .iter()
                 .map(|i| i.info.track_name.as_str());
             ui.label(RichText::new("Session: ").color(Color32::WHITE));
-            ui.add(
-                DropDownBox::from_iter(
-                    sessions,
-                    "session_dropbox",
-                    &mut self.selected_session,
-                    |ui, text| ui.selectable_label(false, text),
-                )
-                .filter_by_input(false),
-            );
+            egui::ComboBox::from_id_salt("session_dropbox")
+                .selected_text(self.selected_session.as_str())
+                .show_ui(ui, |ui| {
+                    for session in sessions {
+                        ui.selectable_value(
+                            &mut self.selected_session,
+                            session.to_owned(),
+                            session,
+                        );
+                    }
+                });
 
             if let Some(selected_session) = self
                 .data
@@ -110,15 +118,13 @@ impl<'file> TelemetryAnalysisApp<'file> {
                 let laps_iter = (0..selected_session.laps.len())
                     .map(|l| l.to_string())
                     .collect_vec();
-                ui.add(
-                    DropDownBox::from_iter(
-                        laps_iter,
-                        "lap_dropbox",
-                        &mut self.selected_lap,
-                        |ui, text| ui.selectable_label(false, text),
-                    )
-                    .filter_by_input(false),
-                );
+                egui::ComboBox::from_id_salt("lap_dropbox")
+                    .selected_text(self.selected_lap.as_str())
+                    .show_ui(ui, |ui| {
+                        for lap in &laps_iter {
+                            ui.selectable_value(&mut self.selected_lap, lap.clone(), lap);
+                        }
+                    });
             }
 
             if let Some(selected_session) = self
@@ -134,15 +140,13 @@ impl<'file> TelemetryAnalysisApp<'file> {
                 let laps_iter = (0..selected_session.laps.len())
                     .map(|l| l.to_string())
                     .collect_vec();
-                ui.add(
-                    DropDownBox::from_iter(
-                        laps_iter,
-                        "comparison_lap_dropbox",
-                        &mut self.comparison_lap,
-                        |ui, text| ui.selectable_label(false, text),
-                    )
-                    .filter_by_input(false),
-                );
+                egui::ComboBox::from_id_salt("comparison_lap_dropbox")
+                    .selected_text(self.comparison_lap.as_str())
+                    .show_ui(ui, |ui| {
+                        for lap in &laps_iter {
+                            ui.selectable_value(&mut self.comparison_lap, lap.clone(), lap);
+                        }
+                    });
             }
         });
     }
@@ -284,8 +288,10 @@ impl<'file> TelemetryAnalysisApp<'file> {
 }
 
 impl eframe::App for TelemetryAnalysisApp<'_> {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui_extras::install_image_loaders(ctx);
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        egui_extras::install_image_loaders(&ctx);
+        let content_rect = ctx.content_rect();
         let cur_ui_state = self.ui_state.clone();
         match cur_ui_state {
             UiState::Loading => {
@@ -314,25 +320,25 @@ impl eframe::App for TelemetryAnalysisApp<'_> {
                 }
             }
             UiState::Display { session } => {
-                egui::TopBottomPanel::top("SessionSelector")
+                egui::Panel::top("SessionSelector")
                     .frame(
                         Frame::default()
                             .fill(Color32::TRANSPARENT)
                             .inner_margin(Margin::same(5)),
                     )
-                    .show(ctx, |local_ui| {
+                    .show(ui, |local_ui| {
                         self.show_selectors(local_ui);
                     });
-                egui::SidePanel::right("AnnotationDetail")
+                egui::Panel::right("AnnotationDetail")
                     .frame(
                         Frame::default()
                             .fill(Color32::TRANSPARENT)
                             .inner_margin(Margin::same(5)),
                     )
                     .resizable(false)
-                    .min_width(ctx.available_rect().width() * 0.3)
-                    .max_width(ctx.available_rect().height() / 7.)
-                    .show(ctx, |local_ui| {
+                    .min_size(content_rect.width() * 0.3)
+                    .max_size(content_rect.height() / 7.)
+                    .show(ui, |local_ui| {
                         if let Ok(selected_lap) = self.selected_lap.parse::<usize>() {
                             if let Some(x_point) = self.selected_x && let Some(lap) = session.laps.get(selected_lap) && let Some(telemetry) = lap.telemetry.get(x_point) {
                                         let mut abs_alert = DefaultAlert::abs().button();
@@ -437,15 +443,15 @@ impl eframe::App for TelemetryAnalysisApp<'_> {
                             .fill(Color32::TRANSPARENT)
                             .inner_margin(Margin::same(5)),
                     )
-                    .show(ctx, |local_ui| {
+                    .show(ui, |local_ui| {
                         if let Ok(selected_lap) = self.selected_lap.parse::<usize>() {
                             self.show_telemetry_chart(selected_lap, &session, local_ui);
                         }
                     });
             }
             UiState::Error { message } => {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.heading(RichText::new(message).color(Color32::RED).strong());
+                egui::CentralPanel::default().show(ui, |panel_ui| {
+                    panel_ui.heading(RichText::new(message).color(Color32::RED).strong());
                 });
             }
         }
