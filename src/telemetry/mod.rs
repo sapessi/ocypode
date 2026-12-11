@@ -36,6 +36,9 @@ pub enum TelemetryAnnotation {
     Scrub {
         avg_yaw_rate_change: f32,
         cur_yaw_rate_change: f32,
+        /// Front and rear sliding fractions, when measured directly by the game
+        #[serde(default)]
+        front_rear_sliding: Option<(f32, f32)>,
         is_scrubbing: bool,
     },
     ShortShifting {
@@ -51,6 +54,9 @@ pub enum TelemetryAnnotation {
         avg_rpm_increase_per_gear: HashMap<u32, f32>,
         cur_gear: u32,
         cur_rpm_increase: f32,
+        /// Highest rear-wheel slip ratio, when measured directly by the game
+        #[serde(default)]
+        rear_slip_ratio: Option<f32>,
         is_wheelspin: bool,
     },
     EntryOversteer {
@@ -99,11 +105,7 @@ impl Display for TelemetryAnnotation {
                 cur_speed: _,
                 is_slip: _,
             } => write!(f, "slip"),
-            TelemetryAnnotation::Scrub {
-                avg_yaw_rate_change: _,
-                cur_yaw_rate_change: _,
-                is_scrubbing: _,
-            } => write!(f, "scrub"),
+            TelemetryAnnotation::Scrub { .. } => write!(f, "scrub"),
             TelemetryAnnotation::ShortShifting {
                 gear_change_rpm: _,
                 optimal_rpm: _,
@@ -113,12 +115,7 @@ impl Display for TelemetryAnnotation {
                 cur_trailbrake_steering: _,
                 is_excessive_trailbrake_steering: _,
             } => write!(f, "trailbrake"),
-            TelemetryAnnotation::Wheelspin {
-                avg_rpm_increase_per_gear: _,
-                cur_gear: _,
-                cur_rpm_increase: _,
-                is_wheelspin: _,
-            } => write!(f, "wheelspin"),
+            TelemetryAnnotation::Wheelspin { .. } => write!(f, "wheelspin"),
             TelemetryAnnotation::EntryOversteer {
                 expected_yaw_rate: _,
                 actual_yaw_rate: _,
@@ -167,6 +164,83 @@ pub struct TireInfo {
     pub left_surface_temp: f32,
     pub middle_surface_temp: f32,
     pub right_surface_temp: f32,
+}
+
+/// Per-wheel dynamics reported directly by the game.
+///
+/// Every field is optional: analyzers use these direct measurements when a game
+/// provides them and fall back to inferring the same behaviour from other signals.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct WheelDynamics {
+    /// Longitudinal slip ratio: -1.0 = locked, 0.0 = rolling freely, > 0.0 = spinning
+    pub slip_ratio: Option<f32>,
+    /// Approximate fraction of the contact patch that is sliding (0.0 to 1.0)
+    pub grip_fract: Option<f32>,
+    /// Ride height at this wheel (meters)
+    pub ride_height_m: Option<f32>,
+    /// The tire's optimal operating temperature (Celsius)
+    pub optimal_temp_c: Option<f32>,
+}
+
+/// Index of each wheel in [`TelemetryData::wheels`].
+pub(crate) const FRONT_WHEELS: [usize; 2] = [0, 1];
+pub(crate) const REAR_WHEELS: [usize; 2] = [2, 3];
+
+/// Slip ratio below which a wheel is considered locked under braking.
+pub(crate) const LOCK_SLIP_RATIO: f32 = -0.25;
+/// Slip ratio above which a driven wheel is considered spinning.
+pub(crate) const SPIN_SLIP_RATIO: f32 = 0.2;
+/// Average sliding fraction above which an axle is considered to be sliding.
+pub(crate) const MIN_AXLE_SLIDING_FRACT: f32 = 0.3;
+/// How much more one axle must slide than the other to call it under/oversteer.
+pub(crate) const GRIP_BALANCE_THRESHOLD: f32 = 0.2;
+
+/// How much each axle is sliding, from [`WheelDynamics::grip_fract`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GripBalance {
+    pub front: f32,
+    pub rear: f32,
+}
+
+impl GripBalance {
+    /// The front axle is sliding noticeably more than the rear.
+    pub(crate) fn is_understeer(&self) -> bool {
+        self.front > MIN_AXLE_SLIDING_FRACT && self.front - self.rear > GRIP_BALANCE_THRESHOLD
+    }
+
+    /// The rear axle is sliding noticeably more than the front.
+    pub(crate) fn is_oversteer(&self) -> bool {
+        self.rear > MIN_AXLE_SLIDING_FRACT && self.rear - self.front > GRIP_BALANCE_THRESHOLD
+    }
+}
+
+/// A driver-adjustable car setting with its current position.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdjustableSetting {
+    pub value: u8,
+    /// Highest available position, when the game reports it. `Some(0)` means the
+    /// car doesn't have this setting.
+    pub max: Option<u8>,
+}
+
+impl AdjustableSetting {
+    pub fn is_available(&self) -> bool {
+        self.max != Some(0)
+    }
+}
+
+/// Current driver aids and in-car adjustable settings, as reported by the game.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct CarSettings {
+    pub tc: Option<AdjustableSetting>,
+    pub tc_slip: Option<AdjustableSetting>,
+    pub tc_cut: Option<AdjustableSetting>,
+    pub abs: Option<AdjustableSetting>,
+    pub brake_migration: Option<AdjustableSetting>,
+    pub front_anti_roll_bar: Option<AdjustableSetting>,
+    pub rear_anti_roll_bar: Option<AdjustableSetting>,
+    /// Brake bias towards the front (0.0 to 1.0)
+    pub front_brake_bias_pct: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -239,6 +313,8 @@ pub struct TelemetryData {
     pub is_pit_limiter_engaged: Option<bool>,
     pub is_in_pit_lane: Option<bool>,
     pub is_abs_active: Option<bool>,
+    #[serde(default)]
+    pub is_tc_active: Option<bool>,
 
     // GPS coordinates (iRacing only)
     pub latitude_deg: Option<f32>,
@@ -261,6 +337,14 @@ pub struct TelemetryData {
     pub rf_tire_info: Option<TireInfo>,
     pub lr_tire_info: Option<TireInfo>,
     pub rr_tire_info: Option<TireInfo>,
+
+    /// Per-wheel dynamics, ordered front-left, front-right, rear-left, rear-right
+    #[serde(default)]
+    pub wheels: Option<[WheelDynamics; 4]>,
+
+    /// Driver aids and adjustable settings currently selected in the car
+    #[serde(default)]
+    pub car_settings: Option<CarSettings>,
 
     // Analyzer annotations
     pub annotations: Vec<TelemetryAnnotation>,
@@ -315,8 +399,63 @@ impl Default for TelemetryData {
             rf_tire_info: None,
             lr_tire_info: None,
             rr_tire_info: None,
+            is_tc_active: None,
+            wheels: None,
+            car_settings: None,
             annotations: Vec::new(),
         }
+    }
+}
+
+/// ACC reports aid levels without their maximum; negative values mean unavailable.
+fn acc_setting(value: i32) -> Option<AdjustableSetting> {
+    u8::try_from(value)
+        .ok()
+        .map(|value| AdjustableSetting { value, max: None })
+}
+
+impl TelemetryData {
+    /// Read a per-wheel value for both wheels of an axle, if both report it.
+    pub(crate) fn axle<T>(
+        &self,
+        axle: [usize; 2],
+        value: impl Fn(&WheelDynamics) -> Option<T>,
+    ) -> Option<[T; 2]> {
+        let wheels = self.wheels.as_ref()?;
+        Some([value(&wheels[axle[0]])?, value(&wheels[axle[1]])?])
+    }
+
+    /// How much each axle is sliding, when the game reports it.
+    ///
+    /// All four wheels reading exactly zero is treated as "not reported", so analyzers
+    /// fall back to their other signals instead of never detecting anything.
+    pub(crate) fn grip_balance(&self) -> Option<GripBalance> {
+        let avg = |[a, b]: [f32; 2]| (a + b) / 2.0;
+        let front = self.axle(FRONT_WHEELS, |w| w.grip_fract)?;
+        let rear = self.axle(REAR_WHEELS, |w| w.grip_fract)?;
+        if front.iter().chain(&rear).all(|g| *g == 0.0) {
+            return None;
+        }
+        Some(GripBalance {
+            front: avg(front),
+            rear: avg(rear),
+        })
+    }
+
+    /// The lowest ride height across the four wheels, when the game reports it.
+    ///
+    /// All four wheels reading exactly zero is treated as "not reported".
+    pub(crate) fn min_ride_height_m(&self) -> Option<f32> {
+        let heights = self
+            .wheels
+            .as_ref()?
+            .iter()
+            .map(|w| w.ride_height_m)
+            .collect::<Option<Vec<f32>>>()?;
+        if heights.iter().all(|h| *h == 0.0) {
+            return None;
+        }
+        heights.into_iter().reduce(f32::min)
     }
 }
 
@@ -465,6 +604,9 @@ impl TelemetryData {
             rf_tire_info,
             lr_tire_info,
             rr_tire_info,
+            is_tc_active: None,
+            wheels: None,
+            car_settings: None,
             annotations: Vec::new(),
         }
     }
@@ -703,6 +845,15 @@ impl TelemetryData {
             rf_tire_info,
             lr_tire_info,
             rr_tire_info,
+            is_tc_active: Some(state.physics.tc > 0.0),
+            // ACC reports slip ratio in radians with undocumented scaling, so it isn't mapped
+            wheels: None,
+            car_settings: Some(CarSettings {
+                tc: acc_setting(state.graphics.tc),
+                tc_cut: acc_setting(state.graphics.tc_cut),
+                abs: acc_setting(state.graphics.abs),
+                ..Default::default()
+            }),
             annotations: Vec::new(),
         }
     }
@@ -855,6 +1006,9 @@ mod tests {
             rf_tire_info: Some(tire_info.clone()),
             lr_tire_info: Some(tire_info.clone()),
             rr_tire_info: Some(tire_info.clone()),
+            is_tc_active: None,
+            wheels: None,
+            car_settings: None,
             annotations: Vec::new(),
         };
 
@@ -945,6 +1099,9 @@ mod tests {
             rf_tire_info: None,
             lr_tire_info: None,
             rr_tire_info: None,
+            is_tc_active: None,
+            wheels: None,
+            car_settings: None,
             annotations: Vec::new(),
         };
 
@@ -1156,6 +1313,9 @@ mod tests {
             rf_tire_info: None,
             lr_tire_info: None,
             rr_tire_info: None,
+            is_tc_active: None,
+            wheels: None,
+            car_settings: None,
             annotations: Vec::new(),
         };
 
@@ -1367,5 +1527,91 @@ mod tests {
             ),
             "bottoming_out"
         );
+    }
+}
+
+/// Wheel dynamics with the same values on both wheels of each axle.
+#[cfg(test)]
+pub(crate) fn test_wheels(front: WheelDynamics, rear: WheelDynamics) -> Option<[WheelDynamics; 4]> {
+    Some([front, front, rear, rear])
+}
+
+#[cfg(test)]
+mod wheel_dynamics_tests {
+    use super::*;
+
+    fn grip(fract: f32) -> WheelDynamics {
+        WheelDynamics {
+            grip_fract: Some(fract),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn grip_balance_classifies_understeer_and_oversteer() {
+        let understeer = TelemetryData {
+            wheels: test_wheels(grip(0.6), grip(0.1)),
+            ..Default::default()
+        };
+        let balance = understeer.grip_balance().unwrap();
+        assert!(balance.is_understeer() && !balance.is_oversteer());
+
+        let oversteer = TelemetryData {
+            wheels: test_wheels(grip(0.1), grip(0.6)),
+            ..Default::default()
+        };
+        let balance = oversteer.grip_balance().unwrap();
+        assert!(balance.is_oversteer() && !balance.is_understeer());
+
+        let neutral = TelemetryData {
+            wheels: test_wheels(grip(0.4), grip(0.35)),
+            ..Default::default()
+        };
+        let balance = neutral.grip_balance().unwrap();
+        assert!(!balance.is_understeer() && !balance.is_oversteer());
+    }
+
+    #[test]
+    fn all_zero_readings_count_as_not_reported() {
+        let zeros = TelemetryData {
+            wheels: test_wheels(
+                WheelDynamics {
+                    grip_fract: Some(0.0),
+                    ride_height_m: Some(0.0),
+                    ..Default::default()
+                },
+                WheelDynamics {
+                    grip_fract: Some(0.0),
+                    ride_height_m: Some(0.0),
+                    ..Default::default()
+                },
+            ),
+            ..Default::default()
+        };
+        assert!(zeros.grip_balance().is_none());
+        assert!(zeros.min_ride_height_m().is_none());
+    }
+
+    #[test]
+    fn files_without_the_new_fields_still_load() {
+        let mut json = serde_json::to_value(TelemetryData::default()).unwrap();
+        let object = json.as_object_mut().unwrap();
+        for key in ["is_tc_active", "wheels", "car_settings"] {
+            object.remove(key);
+        }
+        let data: TelemetryData = serde_json::from_value(json).unwrap();
+        assert!(data.wheels.is_none() && data.car_settings.is_none());
+
+        let scrub = serde_json::json!({"Scrub": {
+            "avg_yaw_rate_change": 0.1, "cur_yaw_rate_change": 0.2, "is_scrubbing": true
+        }});
+        let annotation: TelemetryAnnotation = serde_json::from_value(scrub).unwrap();
+        assert!(matches!(
+            annotation,
+            TelemetryAnnotation::Scrub {
+                front_rear_sliding: None,
+                ..
+            }
+        ));
     }
 }

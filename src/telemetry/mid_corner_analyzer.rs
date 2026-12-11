@@ -65,38 +65,46 @@ impl<const WINDOW_SIZE: usize> TelemetryAnalyzer for MidCornerAnalyzer<WINDOW_SI
             && brake < MAX_COASTING_BRAKE
             && steering_pct.abs() > MIN_STEERING_PCT
         {
-            // Detect understeer: speed loss while steering applied
-            if self.prev_speed > 0.0 {
-                let speed_loss = self.prev_speed - cur_speed;
-                if speed_loss > UNDERSTEER_SPEED_LOSS_THRESHOLD {
-                    output.push(TelemetryAnnotation::MidCornerUndersteer {
-                        speed_loss,
-                        is_understeer: true,
-                    });
-                }
-            }
-
-            // Detect oversteer: excessive yaw rate compared to steering input
-            // Calculate the ratio of yaw rate to steering input
+            let grip = telemetry.grip_balance();
+            let speed_loss = if self.prev_speed > 0.0 {
+                self.prev_speed - cur_speed
+            } else {
+                0.0
+            };
             let yaw_to_steering_ratio = yaw_rate.abs() / steering_pct.abs();
+            let has_baseline = self.yaw_to_steering_baseline.get_num_samples() >= self.min_points;
+            let expected_yaw_rate = if has_baseline {
+                steering_pct.abs() * self.yaw_to_steering_baseline.get_average()
+            } else {
+                yaw_rate.abs()
+            };
+            let actual_yaw_rate = yaw_rate.abs();
 
-            // Once we have enough samples, check if current yaw rate exceeds expected
-            if self.yaw_to_steering_baseline.get_num_samples() >= self.min_points {
-                let expected_ratio = self.yaw_to_steering_baseline.get_average();
-                let expected_yaw_rate = steering_pct.abs() * expected_ratio;
-                let actual_yaw_rate = yaw_rate.abs();
+            // Preferred: compare how much each axle slides (LMU grip data).
+            // Fallback: speed scrubbed off while coasting means understeer, and a yaw rate
+            // well above the usual yaw-to-steering ratio means oversteer.
+            let (is_understeer, is_oversteer) = match grip {
+                Some(grip) => (grip.is_understeer(), grip.is_oversteer()),
+                None => (
+                    speed_loss > UNDERSTEER_SPEED_LOSS_THRESHOLD,
+                    has_baseline && actual_yaw_rate > expected_yaw_rate * OVERSTEER_THRESHOLD,
+                ),
+            };
 
-                // Detect oversteer: actual yaw rate significantly exceeds expected
-                if actual_yaw_rate > expected_yaw_rate * OVERSTEER_THRESHOLD {
-                    let yaw_rate_excess = actual_yaw_rate - expected_yaw_rate;
-                    output.push(TelemetryAnnotation::MidCornerOversteer {
-                        yaw_rate_excess,
-                        is_oversteer: true,
-                    });
-                }
+            if is_understeer {
+                output.push(TelemetryAnnotation::MidCornerUndersteer {
+                    speed_loss,
+                    is_understeer: true,
+                });
+            }
+            if is_oversteer {
+                output.push(TelemetryAnnotation::MidCornerOversteer {
+                    yaw_rate_excess: (actual_yaw_rate - expected_yaw_rate).max(0.0),
+                    is_oversteer: true,
+                });
             }
 
-            // Add sample after detection to maintain clean baseline
+            // Add sample after detection to keep the baseline clean
             self.yaw_to_steering_baseline
                 .add_sample(yaw_to_steering_ratio);
         }
@@ -376,5 +384,51 @@ mod tests {
             ));
             prop_assert!(has_understeer);
         }
+    }
+}
+
+#[cfg(test)]
+mod grip_balance_tests {
+    use super::*;
+    use crate::telemetry::{SessionInfo, WheelDynamics, test_wheels};
+
+    fn grip(fract: f32) -> WheelDynamics {
+        WheelDynamics {
+            grip_fract: Some(fract),
+            ..Default::default()
+        }
+    }
+
+    fn coasting(front: f32, rear: f32) -> TelemetryData {
+        TelemetryData {
+            throttle: Some(0.0),
+            brake: Some(0.0),
+            steering_pct: Some(0.3),
+            yaw_rate_rps: Some(0.3),
+            speed_mps: Some(30.0),
+            wheels: test_wheels(grip(front), grip(rear)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn classifies_by_which_axle_slides() {
+        let session = SessionInfo::default();
+        let mut analyzer = MidCornerAnalyzer::<10>::new(5);
+        assert!(matches!(
+            analyzer.analyze(&coasting(0.7, 0.1), &session).as_slice(),
+            [TelemetryAnnotation::MidCornerUndersteer {
+                is_understeer: true,
+                ..
+            }]
+        ));
+        assert!(matches!(
+            analyzer.analyze(&coasting(0.1, 0.7), &session).as_slice(),
+            [TelemetryAnnotation::MidCornerOversteer {
+                is_oversteer: true,
+                ..
+            }]
+        ));
+        assert!(analyzer.analyze(&coasting(0.35, 0.3), &session).is_empty());
     }
 }

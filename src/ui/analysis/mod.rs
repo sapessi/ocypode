@@ -371,15 +371,18 @@ impl eframe::App for TelemetryAnalysisApp<'_> {
                                                         )
                                             }
                                             ui.separator();
-                                            if traction_alert.show(ui, Align::Center).clicked() && let Some(TelemetryAnnotation::Wheelspin { avg_rpm_increase_per_gear, cur_gear, cur_rpm_increase, .. }) =
+                                            if traction_alert.show(ui, Align::Center).clicked() && let Some(TelemetryAnnotation::Wheelspin { avg_rpm_increase_per_gear, cur_gear, cur_rpm_increase, rear_slip_ratio, .. }) =
                                                     telemetry.annotations.iter().find(|p| matches!(p, TelemetryAnnotation::Wheelspin { .. })) {
-                                                        self.selected_annotation_content = format!(
-                                                            "Gear: {}\nRPM increase: {:.1}\np90 RPM increase: {:.1}\nRPM increase per gear:\n{}",
-                                                            cur_gear,
-                                                            cur_rpm_increase,
-                                                            avg_rpm_increase_per_gear.get(cur_gear).unwrap(),
-                                                            serde_json::to_string_pretty(avg_rpm_increase_per_gear).unwrap()
-                                                        );
+                                                        self.selected_annotation_content = match rear_slip_ratio {
+                                                            Some(slip) => format!("Gear: {}\nRear slip ratio: {:.2}", cur_gear, slip),
+                                                            None => format!(
+                                                                "Gear: {}\nRPM increase: {:.1}\np90 RPM increase: {:.1}\nRPM increase per gear:\n{}",
+                                                                cur_gear,
+                                                                cur_rpm_increase,
+                                                                avg_rpm_increase_per_gear.get(cur_gear).copied().unwrap_or_default(),
+                                                                serde_json::to_string_pretty(avg_rpm_increase_per_gear).unwrap()
+                                                            ),
+                                                        };
                                             }
                                             ui.separator();
                                             if trailbrake_steering_alert.show(ui, Align::Center).clicked() && let Some(TelemetryAnnotation::TrailbrakeSteering { cur_trailbrake_steering, .. }) =
@@ -393,17 +396,25 @@ impl eframe::App for TelemetryAnalysisApp<'_> {
                                             }
                                             ui.separator();
                                             if slip_alert.show(ui, Align::Center).clicked() {
-                                                if let Some(TelemetryAnnotation::Scrub { avg_yaw_rate_change, cur_yaw_rate_change, .. }) =
+                                                if let Some(TelemetryAnnotation::Scrub { avg_yaw_rate_change, cur_yaw_rate_change, front_rear_sliding, .. }) =
                                                     telemetry.annotations.iter().find(|p| matches!(p, TelemetryAnnotation::Scrub { .. })) {
                                                         let steering = telemetry.steering_angle_rad.unwrap_or(0.0);
                                                         let speed = telemetry.speed_mps.unwrap_or(0.0);
-                                                        self.selected_annotation_content = format!(
-                                                            "Yaw change: {:.2}\nAvg yaw change: {:.2}\nSteering (rad): {:.2}\nSpeed: {:.2}",
-                                                            cur_yaw_rate_change,
-                                                            avg_yaw_rate_change,
-                                                            steering,
-                                                            speed
-                                                        );
+                                                        self.selected_annotation_content = match front_rear_sliding {
+                                                            Some((front, rear)) => format!(
+                                                                "Front sliding: {:.0}%\nRear sliding: {:.0}%\nSpeed: {:.2}",
+                                                                front * 100.0,
+                                                                rear * 100.0,
+                                                                speed
+                                                            ),
+                                                            None => format!(
+                                                                "Yaw change: {:.2}\nAvg yaw change: {:.2}\nSteering (rad): {:.2}\nSpeed: {:.2}",
+                                                                cur_yaw_rate_change,
+                                                                avg_yaw_rate_change,
+                                                                steering,
+                                                                speed
+                                                            ),
+                                                        };
                                                 }
                                                 if let Some(TelemetryAnnotation::Slip { prev_speed, cur_speed, .. }) =
                                                     telemetry.annotations.iter().find(|p| matches!(p, TelemetryAnnotation::Slip { .. })) {

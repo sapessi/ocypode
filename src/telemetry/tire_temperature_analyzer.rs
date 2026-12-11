@@ -8,6 +8,8 @@ use super::{TelemetryAnalyzer, TelemetryAnnotation, TelemetryData};
 /// Based on typical GT3 tire operating temperatures
 const OPTIMAL_TEMP_MIN: f32 = 80.0;
 const OPTIMAL_TEMP_MAX: f32 = 95.0;
+/// Half-width of the window around a tire's own optimal temperature, when the game reports it
+const OPTIMAL_TEMP_HALF_WINDOW: f32 = (OPTIMAL_TEMP_MAX - OPTIMAL_TEMP_MIN) / 2.0;
 
 /// Duration to track temperature history (in seconds)
 const HISTORY_DURATION_S: usize = 60;
@@ -143,6 +145,20 @@ impl TelemetryAnalyzer for TireTemperatureAnalyzer {
         // Only sample at the specified interval
         if !self.sample_counter.is_multiple_of(self.sample_interval) {
             return output;
+        }
+
+        // Prefer the tires' own optimal temperature (LMU, per class and compound)
+        // over the generic GT3 window
+        if let Some(optimal) = telemetry
+            .wheels
+            .as_ref()
+            .and_then(|wheels| wheels.iter().map(|w| w.optimal_temp_c).sum::<Option<f32>>())
+            .map(|sum| sum / 4.0)
+        {
+            self.optimal_temp_range = (
+                optimal - OPTIMAL_TEMP_HALF_WINDOW,
+                optimal + OPTIMAL_TEMP_HALF_WINDOW,
+            );
         }
 
         // Calculate average tire temperature
@@ -473,5 +489,50 @@ mod tests {
             // consistently above optimal range, the analyzer should detect overheating
             prop_assert!(detected, "Failed to detect overheating with temp {}", overheating_temp);
         }
+    }
+}
+
+#[cfg(test)]
+mod optimal_temp_tests {
+    use super::*;
+    use crate::telemetry::{SessionInfo, TireInfo, WheelDynamics, test_wheels};
+
+    fn tire(temp: f32) -> Option<TireInfo> {
+        Some(TireInfo {
+            left_carcass_temp: temp,
+            middle_carcass_temp: temp,
+            right_carcass_temp: temp,
+            left_surface_temp: temp,
+            middle_surface_temp: temp,
+            right_surface_temp: temp,
+        })
+    }
+
+    #[test]
+    fn uses_the_reported_optimal_temperature() {
+        let mut analyzer = TireTemperatureAnalyzer::new();
+        let optimal = WheelDynamics {
+            optimal_temp_c: Some(70.0),
+            ..Default::default()
+        };
+        let mut annotations = Vec::new();
+        // 90 C is inside the generic 80-95 C window, but well above a 70 C optimum
+        for i in 0..(SAMPLE_RATE_HZ as usize * (MIN_SAMPLES + 1)) {
+            let telemetry = TelemetryData {
+                timestamp_ms: i as u128 * 16,
+                speed_mps: Some(30.0),
+                lf_tire_info: tire(90.0),
+                rf_tire_info: tire(90.0),
+                lr_tire_info: tire(90.0),
+                rr_tire_info: tire(90.0),
+                wheels: test_wheels(optimal, optimal),
+                ..Default::default()
+            };
+            annotations.extend(analyzer.analyze(&telemetry, &SessionInfo::default()));
+        }
+        assert!(annotations.iter().any(|a| matches!(
+            a,
+            TelemetryAnnotation::TireOverheating { optimal_max, .. } if *optimal_max == 77.5
+        )));
     }
 }

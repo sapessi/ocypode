@@ -8,6 +8,8 @@ const MIN_PITCH_CHANGE_RAD: f32 = 0.05;
 const MAX_STEERING_PCT: f32 = 0.2;
 /// Minimum speed loss (in m/s) to consider for bottoming out
 const MIN_SPEED_LOSS_MPS: f32 = 0.5;
+/// Ride height (in meters) below which the floor is considered to be hitting the track
+const BOTTOMING_RIDE_HEIGHT_M: f32 = 0.003;
 
 pub(crate) struct BottomingOutAnalyzer {
     prev_pitch: Option<f32>,
@@ -55,7 +57,23 @@ impl TelemetryAnalyzer for BottomingOutAnalyzer {
 
         let steering_pct = telemetry.steering_pct.unwrap_or(0.0);
 
-        // Only analyze when steering is minimal (straights or over bumps)
+        // Preferred: ride height at each wheel (LMU). A ride height near zero means the
+        // floor is on the track, wherever on the lap it happens.
+        if let Some(min_ride_height) = telemetry.min_ride_height_m() {
+            if min_ride_height < BOTTOMING_RIDE_HEIGHT_M {
+                output.push(TelemetryAnnotation::BottomingOut {
+                    pitch_change: self.prev_pitch.map_or(0.0, |prev| (pitch - prev).abs()),
+                    speed_loss: self.prev_speed.map_or(0.0, |prev| prev - speed),
+                    is_bottoming: true,
+                });
+            }
+            self.prev_pitch = Some(pitch);
+            self.prev_speed = Some(speed);
+            return output;
+        }
+
+        // Fallback: a sudden pitch change with speed loss on a straight. Only analyze when
+        // steering is minimal (straights or over bumps)
         if steering_pct.abs() <= MAX_STEERING_PCT {
             // Check if we have previous state to compare
             if let (Some(prev_pitch), Some(prev_speed)) = (self.prev_pitch, self.prev_speed) {
@@ -337,5 +355,45 @@ mod tests {
                 _ => prop_assert!(false, "Expected BottomingOut annotation"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod ride_height_tests {
+    use super::*;
+    use crate::telemetry::{SessionInfo, WheelDynamics, test_wheels};
+
+    fn at_ride_height(front_m: f32, rear_m: f32) -> TelemetryData {
+        let rh = |h| WheelDynamics {
+            ride_height_m: Some(h),
+            ..Default::default()
+        };
+        TelemetryData {
+            speed_mps: Some(70.0),
+            pitch_rad: Some(0.0),
+            steering_pct: Some(0.5),
+            wheels: test_wheels(rh(front_m), rh(rear_m)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn floor_on_the_track_is_bottoming_even_mid_corner() {
+        let mut analyzer = BottomingOutAnalyzer::new();
+        let output = analyzer.analyze(&at_ride_height(0.001, 0.04), &SessionInfo::default());
+        assert!(matches!(
+            output.as_slice(),
+            [TelemetryAnnotation::BottomingOut {
+                is_bottoming: true,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn normal_ride_height_is_not_bottoming() {
+        let mut analyzer = BottomingOutAnalyzer::new();
+        let output = analyzer.analyze(&at_ride_height(0.02, 0.04), &SessionInfo::default());
+        assert!(output.is_empty());
     }
 }

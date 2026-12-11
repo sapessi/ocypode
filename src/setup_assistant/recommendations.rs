@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::FindingType;
-use crate::telemetry::GameSource;
+use crate::telemetry::{AdjustableSetting, CarSettings, GameSource};
 
 /// Categories of car setup parameters that can be adjusted.
 ///
@@ -312,6 +312,56 @@ impl SetupProfile {
                 R
             }
             _ => &[],
+        }
+    }
+}
+
+/// What the car currently has for a setup parameter, from live telemetry.
+enum CurrentSetting {
+    /// The game doesn't report this parameter
+    Unknown,
+    /// The car doesn't have this driver aid / in-car adjustment
+    Unavailable,
+    /// Current position, ready to display
+    Value(String),
+}
+
+impl CurrentSetting {
+    fn of(settings: Option<&CarSettings>, parameter: SetupParameter) -> Self {
+        use SetupParameter as P;
+        let Some(settings) = settings else {
+            return Self::Unknown;
+        };
+        // Driver aids missing from the car (e.g. no ABS or brake migration on some classes)
+        // mean the recommendation doesn't apply. Anti-roll bars only report the in-car
+        // adjuster, so a car without one may still adjust them in the garage: never hide them.
+        let (setting, hide_if_unavailable) = match parameter {
+            P::TractionControl => (settings.tc, true),
+            P::BrakeMigration => (settings.brake_migration, true),
+            P::FrontAntiRollBar => (settings.front_anti_roll_bar, false),
+            P::RearAntiRollBar => (settings.rear_anti_roll_bar, false),
+            P::BrakeBias => {
+                return settings
+                    .front_brake_bias_pct
+                    .map_or(Self::Unknown, |front| {
+                        Self::Value(format!("{:.1}% front", front * 100.0))
+                    });
+            }
+            _ => return Self::Unknown,
+        };
+        match setting {
+            None => Self::Unknown,
+            Some(s) if !s.is_available() => {
+                if hide_if_unavailable {
+                    Self::Unavailable
+                } else {
+                    Self::Unknown
+                }
+            }
+            Some(AdjustableSetting { value, max }) => Self::Value(match max {
+                Some(max) => format!("{value}/{max}"),
+                None => value.to_string(),
+            }),
         }
     }
 }
@@ -931,6 +981,9 @@ impl RecommendationEngine {
     /// Get recommendations for a finding type, expressed in the given game's
     /// setup vocabulary. Parameters the game doesn't expose are omitted.
     ///
+    /// When the car's current settings are known, recommendations show the current
+    /// value and driver aids the car doesn't have are omitted.
+    ///
     /// # Requirements
     ///
     /// Implements Requirement 4.1: Retrieve recommendations for findings
@@ -938,16 +991,24 @@ impl RecommendationEngine {
         &self,
         finding_type: &FindingType,
         profile: SetupProfile,
+        car_settings: Option<&CarSettings>,
     ) -> Vec<SetupRecommendation> {
         base_specs(finding_type)
             .iter()
             .chain(profile.extra_specs(finding_type))
             .filter_map(|spec| {
                 let label = profile.label(spec.parameter)?;
-                let description = match label.note {
+                let mut description = match label.note {
                     Some(note) => format!("{} ({})", spec.description, note),
                     None => spec.description.to_string(),
                 };
+                match CurrentSetting::of(car_settings, spec.parameter) {
+                    CurrentSetting::Unavailable => return None,
+                    CurrentSetting::Value(current) => {
+                        description.push_str(&format!(". Currently {current}"))
+                    }
+                    CurrentSetting::Unknown => {}
+                }
                 Some(SetupRecommendation {
                     category: spec.parameter.category(),
                     parameter: label.name.to_string(),
@@ -1128,7 +1189,7 @@ mod tests {
         [SetupProfile::Generic, SetupProfile::Acc, SetupProfile::Lmu];
 
     fn recs(finding: FindingType, profile: SetupProfile) -> Vec<SetupRecommendation> {
-        RecommendationEngine::new().get_recommendations(&finding, profile)
+        RecommendationEngine::new().get_recommendations(&finding, profile, None)
     }
 
     fn has(recs: &[SetupRecommendation], parameter: &str) -> bool {
@@ -1247,6 +1308,72 @@ mod tests {
         assert!(has(&exit, "Traction Control (TC)"));
     }
 
+    fn lmu_settings(tc_max: u8, migration_max: u8, arb_max: u8) -> CarSettings {
+        let s = |value, max| {
+            Some(AdjustableSetting {
+                value,
+                max: Some(max),
+            })
+        };
+        CarSettings {
+            tc: s(3, tc_max),
+            brake_migration: s(1, migration_max),
+            front_anti_roll_bar: s(2, arb_max),
+            rear_anti_roll_bar: s(2, arb_max),
+            front_brake_bias_pct: Some(0.542),
+            ..Default::default()
+        }
+    }
+
+    fn recs_with(finding: FindingType, settings: &CarSettings) -> Vec<SetupRecommendation> {
+        RecommendationEngine::new().get_recommendations(&finding, SetupProfile::Lmu, Some(settings))
+    }
+
+    #[test]
+    fn test_current_settings_are_shown() {
+        let settings = lmu_settings(10, 5, 7);
+        let exit = recs_with(FindingType::CornerExitPowerOversteer, &settings);
+        let tc = exit
+            .iter()
+            .find(|r| r.parameter == "Traction Control (TC)")
+            .unwrap();
+        assert!(
+            tc.description.ends_with("Currently 3/10"),
+            "{}",
+            tc.description
+        );
+
+        let lock = recs_with(FindingType::FrontBrakeLock, &settings);
+        let bias = lock.iter().find(|r| r.parameter == "Brake Bias").unwrap();
+        assert!(
+            bias.description.ends_with("Currently 54.2% front"),
+            "{}",
+            bias.description
+        );
+    }
+
+    #[test]
+    fn test_missing_driver_aids_are_hidden() {
+        let settings = lmu_settings(0, 0, 0);
+        let exit = recs_with(FindingType::CornerExitPowerOversteer, &settings);
+        assert!(
+            !exit
+                .iter()
+                .any(|r| r.parameter.starts_with("Traction Control"))
+        );
+
+        let rear_lock = recs_with(FindingType::RearBrakeLock, &settings);
+        assert!(!rear_lock.iter().any(|r| r.parameter == "Brake Migration"));
+
+        // Anti-roll bars without an in-car adjuster can still be changed in the garage
+        let mid = recs_with(FindingType::MidCornerOversteer, &settings);
+        let arb = mid
+            .iter()
+            .find(|r| r.parameter == "Rear Anti-Sway Bar")
+            .unwrap();
+        assert!(!arb.description.contains("Currently"));
+    }
+
     #[test]
     fn test_setup_category_equality_and_hash() {
         use std::collections::HashSet;
@@ -1333,7 +1460,7 @@ mod proptests {
         #[test]
         fn prop_finding_to_recommendation_mapping(finding_type in finding_type(), profile in profile()) {
             let engine = RecommendationEngine::new();
-            let recommendations = engine.get_recommendations(&finding_type, profile);
+            let recommendations = engine.get_recommendations(&finding_type, profile, None);
             prop_assert!(
                 !recommendations.is_empty(),
                 "Finding type {:?} should have at least one recommendation for {}",

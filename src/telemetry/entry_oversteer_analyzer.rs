@@ -53,28 +53,31 @@ impl<const WINDOW_SIZE: usize> TelemetryAnalyzer for EntryOversteerAnalyzer<WIND
 
         // Only analyze during braking with steering input (corner entry phase)
         if brake > MIN_BRAKE_PCT && steering_pct.abs() > MIN_STEERING_PCT {
-            // Calculate the ratio of yaw rate to steering input
-            // This represents the expected yaw response for the given steering input
+            // Ratio of yaw rate to steering input: the expected yaw response for this input
             let yaw_to_steering_ratio = yaw_rate.abs() / steering_pct.abs();
+            let has_baseline = self.yaw_to_steering_window.get_num_samples() >= self.min_points;
+            let expected_yaw_rate = if has_baseline {
+                steering_pct.abs() * self.yaw_to_steering_window.get_average()
+            } else {
+                yaw_rate.abs()
+            };
+            let actual_yaw_rate = yaw_rate.abs();
 
-            // Once we have enough samples, check if current yaw rate exceeds expected
-            // IMPORTANT: Check BEFORE adding the current sample to avoid polluting the baseline
-            if self.yaw_to_steering_window.get_num_samples() >= self.min_points {
-                let expected_ratio = self.yaw_to_steering_window.get_average();
-                let expected_yaw_rate = steering_pct.abs() * expected_ratio;
-                let actual_yaw_rate = yaw_rate.abs();
-
-                // Detect oversteer: actual yaw rate significantly exceeds expected
-                if actual_yaw_rate > expected_yaw_rate * OVERSTEER_THRESHOLD {
-                    output.push(TelemetryAnnotation::EntryOversteer {
-                        expected_yaw_rate,
-                        actual_yaw_rate,
-                        is_oversteer: true,
-                    });
-                }
+            // Preferred: the rear axle sliding more than the front (LMU grip data).
+            // Fallback: the car rotating much faster than its usual yaw-to-steering ratio.
+            let is_oversteer = match telemetry.grip_balance() {
+                Some(grip) => grip.is_oversteer(),
+                None => has_baseline && actual_yaw_rate > expected_yaw_rate * OVERSTEER_THRESHOLD,
+            };
+            if is_oversteer {
+                output.push(TelemetryAnnotation::EntryOversteer {
+                    expected_yaw_rate,
+                    actual_yaw_rate,
+                    is_oversteer: true,
+                });
             }
 
-            // Add sample after detection to maintain clean baseline
+            // Add sample after detection to keep the baseline clean
             self.yaw_to_steering_window
                 .add_sample(yaw_to_steering_ratio);
         }
@@ -348,5 +351,49 @@ mod tests {
                 _ => prop_assert!(false, "Expected EntryOversteer annotation"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod grip_balance_tests {
+    use super::*;
+    use crate::telemetry::{SessionInfo, WheelDynamics, test_wheels};
+
+    fn grip(fract: f32) -> WheelDynamics {
+        WheelDynamics {
+            grip_fract: Some(fract),
+            ..Default::default()
+        }
+    }
+
+    fn turn_in(front: f32, rear: f32) -> TelemetryData {
+        TelemetryData {
+            brake: Some(0.6),
+            steering_pct: Some(0.3),
+            yaw_rate_rps: Some(0.2),
+            speed_mps: Some(30.0),
+            wheels: test_wheels(grip(front), grip(rear)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rear_sliding_more_is_entry_oversteer_without_a_baseline() {
+        let mut analyzer = EntryOversteerAnalyzer::<10>::new(5);
+        let output = analyzer.analyze(&turn_in(0.1, 0.7), &SessionInfo::default());
+        assert!(matches!(
+            output.as_slice(),
+            [TelemetryAnnotation::EntryOversteer {
+                is_oversteer: true,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn front_sliding_more_is_not_entry_oversteer() {
+        let mut analyzer = EntryOversteerAnalyzer::<10>::new(5);
+        let output = analyzer.analyze(&turn_in(0.7, 0.1), &SessionInfo::default());
+        assert!(output.is_empty());
     }
 }

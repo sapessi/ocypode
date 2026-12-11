@@ -58,6 +58,20 @@ impl<const WINDOW_SIZE: usize> TelemetryAnalyzer for ScrubAnalyzer<WINDOW_SIZE> 
             return output;
         }
 
+        // Preferred: front axle sliding more than the rear (LMU grip data)
+        if let Some(grip) = telemetry.grip_balance() {
+            return if grip.is_understeer() {
+                vec![TelemetryAnnotation::Scrub {
+                    avg_yaw_rate_change: 0.0,
+                    cur_yaw_rate_change: 0.0,
+                    front_rear_sliding: Some((grip.front, grip.rear)),
+                    is_scrubbing: true,
+                }]
+            } else {
+                output
+            };
+        }
+
         // Try yaw rate based analysis first (for iRacing)
         if let Some(yaw_rate) = telemetry.yaw_rate_rps {
             return self.analyze_with_yaw_rate(steering_pct, yaw_rate);
@@ -89,6 +103,7 @@ impl<const WINDOW_SIZE: usize> ScrubAnalyzer<WINDOW_SIZE> {
                 output.push(TelemetryAnnotation::Scrub {
                     avg_yaw_rate_change: avg_steering_to_yaw_change,
                     cur_yaw_rate_change: yaw_rate_change,
+                    front_rear_sliding: None,
                     is_scrubbing: true,
                 });
             }
@@ -128,6 +143,7 @@ impl<const WINDOW_SIZE: usize> ScrubAnalyzer<WINDOW_SIZE> {
                 output.push(TelemetryAnnotation::Scrub {
                     avg_yaw_rate_change: baseline_temp / 10.0, // Baseline as reference
                     cur_yaw_rate_change: simulated_yaw_change,
+                    front_rear_sliding: None,
                     is_scrubbing: true,
                 });
             }
@@ -311,6 +327,7 @@ mod tests {
                 avg_yaw_rate_change,
                 cur_yaw_rate_change,
                 is_scrubbing,
+                ..
             } => {
                 assert!(*is_scrubbing);
                 assert!(*cur_yaw_rate_change > *avg_yaw_rate_change);
@@ -396,6 +413,7 @@ mod tests {
                 avg_yaw_rate_change: _,
                 cur_yaw_rate_change: _,
                 is_scrubbing,
+                ..
             } => {
                 assert!(*is_scrubbing);
                 // For temperature-based detection, we don't validate the exact values
@@ -403,5 +421,37 @@ mod tests {
             }
             _ => panic!("Expected Scrub annotation, got {:?}", output[0]),
         }
+    }
+}
+
+#[cfg(test)]
+mod grip_balance_tests {
+    use super::*;
+    use crate::telemetry::{SessionInfo, WheelDynamics, test_wheels};
+
+    fn grip(fract: f32) -> WheelDynamics {
+        WheelDynamics {
+            grip_fract: Some(fract),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn front_sliding_more_is_scrub() {
+        let mut analyzer = ScrubAnalyzer::<10>::new(5);
+        let telemetry = TelemetryData {
+            brake: Some(0.5),
+            steering_pct: Some(0.3),
+            speed_mps: Some(30.0),
+            yaw_rate_rps: Some(0.2),
+            wheels: test_wheels(grip(0.7), grip(0.1)),
+            ..Default::default()
+        };
+        let output = analyzer.analyze(&telemetry, &SessionInfo::default());
+        assert!(matches!(
+            output.as_slice(),
+            [TelemetryAnnotation::Scrub { front_rear_sliding: Some((f, r)), is_scrubbing: true, .. }]
+                if *f > *r
+        ));
     }
 }

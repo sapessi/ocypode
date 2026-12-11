@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::telemetry::TelemetryData;
+use crate::telemetry::{CarSettings, TelemetryData};
 
 pub mod recommendations;
 pub use recommendations::{RecommendationEngine, SetupProfile, SetupRecommendation};
@@ -138,6 +138,8 @@ pub struct SetupAssistant {
     recommendation_engine: RecommendationEngine,
     /// Game whose setup vocabulary recommendations are expressed in
     setup_profile: SetupProfile,
+    /// The car's current driver aids and in-car settings, when the game reports them
+    car_settings: Option<CarSettings>,
 }
 
 impl SetupAssistant {
@@ -148,6 +150,7 @@ impl SetupAssistant {
             confirmed_findings: HashSet::new(),
             recommendation_engine: RecommendationEngine::new(),
             setup_profile: SetupProfile::default(),
+            car_settings: None,
         }
     }
 
@@ -165,6 +168,9 @@ impl SetupAssistant {
     /// - Classifies slip by context (throttle/brake state)
     pub fn process_telemetry(&mut self, telemetry: &TelemetryData) {
         self.setup_profile = telemetry.game_source.into();
+        if telemetry.car_settings.is_some() {
+            self.car_settings = telemetry.car_settings;
+        }
 
         // Classify corner phase from telemetry state
         let corner_phase = Self::classify_corner_phase(telemetry);
@@ -456,9 +462,11 @@ impl SetupAssistant {
 
         // Collect recommendations for all confirmed findings
         for confirmed_finding in &self.confirmed_findings {
-            let recommendations = self
-                .recommendation_engine
-                .get_recommendations(confirmed_finding, self.setup_profile);
+            let recommendations = self.recommendation_engine.get_recommendations(
+                confirmed_finding,
+                self.setup_profile,
+                self.car_settings.as_ref(),
+            );
             all_recommendations.extend(recommendations);
         }
 
@@ -610,12 +618,14 @@ mod tests {
                 TelemetryAnnotation::Scrub {
                     avg_yaw_rate_change: 0.5,
                     cur_yaw_rate_change: 0.8,
+                    front_rear_sliding: None,
                     is_scrubbing: true,
                 },
                 TelemetryAnnotation::Wheelspin {
                     avg_rpm_increase_per_gear: std::collections::HashMap::new(),
                     cur_gear: 2,
                     cur_rpm_increase: 500.0,
+                    rear_slip_ratio: None,
                     is_wheelspin: true,
                 },
             ],
@@ -698,6 +708,7 @@ mod tests {
             annotations: vec![TelemetryAnnotation::Scrub {
                 avg_yaw_rate_change: 0.5,
                 cur_yaw_rate_change: 0.8,
+                front_rear_sliding: None,
                 is_scrubbing: true,
             }],
             ..Default::default()
@@ -724,6 +735,7 @@ mod tests {
             annotations: vec![TelemetryAnnotation::Scrub {
                 avg_yaw_rate_change: 0.5,
                 cur_yaw_rate_change: 0.8,
+                front_rear_sliding: None,
                 is_scrubbing: true,
             }],
             ..Default::default()
@@ -879,6 +891,7 @@ mod tests {
             avg_rpm_increase_per_gear: HashMap::new(),
             cur_gear: 2,
             cur_rpm_increase: 500.0,
+            rear_slip_ratio: None,
             is_wheelspin: true,
         };
 
@@ -967,12 +980,14 @@ mod tests {
                 TelemetryAnnotation::Scrub {
                     avg_yaw_rate_change: 0.5,
                     cur_yaw_rate_change: 0.8,
+                    front_rear_sliding: None,
                     is_scrubbing: true,
                 },
                 TelemetryAnnotation::Wheelspin {
                     avg_rpm_increase_per_gear: std::collections::HashMap::new(),
                     cur_gear: 2,
                     cur_rpm_increase: 500.0,
+                    rear_slip_ratio: None,
                     is_wheelspin: true,
                 },
             ],
@@ -1029,6 +1044,7 @@ mod tests {
             annotations: vec![TelemetryAnnotation::Scrub {
                 avg_yaw_rate_change: 0.5,
                 cur_yaw_rate_change: 0.8,
+                front_rear_sliding: None,
                 is_scrubbing: true,
             }],
             ..Default::default()
@@ -1069,6 +1085,7 @@ mod tests {
             annotations: vec![TelemetryAnnotation::Scrub {
                 avg_yaw_rate_change: 0.5,
                 cur_yaw_rate_change: 0.8,
+                front_rear_sliding: None,
                 is_scrubbing: true,
             }],
             ..Default::default()
@@ -1112,12 +1129,14 @@ mod tests {
                 TelemetryAnnotation::Scrub {
                     avg_yaw_rate_change: 0.5,
                     cur_yaw_rate_change: 0.8,
+                    front_rear_sliding: None,
                     is_scrubbing: true,
                 },
                 TelemetryAnnotation::Wheelspin {
                     avg_rpm_increase_per_gear: std::collections::HashMap::new(),
                     cur_gear: 2,
                     cur_rpm_increase: 500.0,
+                    rear_slip_ratio: None,
                     is_wheelspin: true,
                 },
             ],
@@ -1182,6 +1201,7 @@ mod proptests {
                 |(avg_yaw, cur_yaw, is_scrubbing)| TelemetryAnnotation::Scrub {
                     avg_yaw_rate_change: avg_yaw,
                     cur_yaw_rate_change: cur_yaw,
+                    front_rear_sliding: None,
                     is_scrubbing,
                 }
             ),
@@ -1199,6 +1219,7 @@ mod proptests {
                     avg_rpm_increase_per_gear: HashMap::new(),
                     cur_gear,
                     cur_rpm_increase,
+                    rear_slip_ratio: None,
                     is_wheelspin,
                 }
             ),

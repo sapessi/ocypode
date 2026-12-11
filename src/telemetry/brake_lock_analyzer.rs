@@ -1,6 +1,9 @@
 use crate::telemetry::is_telemetry_point_analyzable;
 
-use super::{TelemetryAnalyzer, TelemetryAnnotation, TelemetryData};
+use super::{
+    FRONT_WHEELS, LOCK_SLIP_RATIO, REAR_WHEELS, TelemetryAnalyzer, TelemetryAnnotation,
+    TelemetryData,
+};
 
 /// Minimum brake percentage to consider for brake lock detection
 const MIN_BRAKE_PCT: f32 = 0.3;
@@ -49,43 +52,40 @@ impl TelemetryAnalyzer for BrakeLockAnalyzer {
             self.abs_activation_count = 0;
         }
 
-        // Track ABS activations during braking
         if self.in_braking_zone && is_abs_active {
             self.abs_activation_count += 1;
+        }
 
-            // Detect brake locking when ABS is active
-            // Try to classify as front or rear lock based on tire slip data if available
-            // Note: Currently tire slip data is not available in TelemetryData
-            // So we'll create a general brake lock annotation
-
-            // Check if we have tire info that could indicate slip
-            // (In the future, if tire slip data becomes available, we can use it here)
-            let has_tire_data = telemetry.lf_tire_info.is_some()
-                && telemetry.rf_tire_info.is_some()
-                && telemetry.lr_tire_info.is_some()
-                && telemetry.rr_tire_info.is_some();
-
-            if has_tire_data {
-                // For now, we don't have actual tire slip data in TireInfo
-                // TireInfo only contains temperature data
-                // So we'll create a general annotation without front/rear classification
-                // When tire slip data becomes available, we can enhance this logic
-
-                // Placeholder for future tire slip-based classification
-                // For now, we'll just detect that brake lock occurred
+        // Preferred: per-wheel slip ratios (LMU). These catch lock-ups on cars without ABS
+        // (Hypercars, LMP2) and tell front from rear. ABS holding the tires at peak slip is
+        // not a lock-up, so this ignores ABS activations.
+        let front_slip = telemetry.axle(FRONT_WHEELS, |w| w.slip_ratio);
+        let rear_slip = telemetry.axle(REAR_WHEELS, |w| w.slip_ratio);
+        if let (Some(front), Some(rear)) = (front_slip, rear_slip) {
+            let is_locked = |slip: [f32; 2]| slip.iter().any(|s| *s < LOCK_SLIP_RATIO);
+            if self.in_braking_zone && is_locked(front) {
                 output.push(TelemetryAnnotation::FrontBrakeLock {
                     abs_activation_count: self.abs_activation_count,
-                    is_front_lock: false, // Cannot determine without slip data
-                });
-            } else {
-                // No tire data available, create general brake lock annotation
-                // We'll use FrontBrakeLock with is_front_lock = false to indicate
-                // we detected brake lock but cannot classify it
-                output.push(TelemetryAnnotation::FrontBrakeLock {
-                    abs_activation_count: self.abs_activation_count,
-                    is_front_lock: false,
+                    is_front_lock: true,
                 });
             }
+            if self.in_braking_zone && is_locked(rear) {
+                output.push(TelemetryAnnotation::RearBrakeLock {
+                    abs_activation_count: self.abs_activation_count,
+                    is_rear_lock: true,
+                });
+            }
+            self.prev_brake = brake;
+            return output;
+        }
+
+        // Fallback: ABS activity only. Without slip data we can't tell which axle is locking,
+        // so the annotation is recorded but not classified as a front or rear lock.
+        if self.in_braking_zone && is_abs_active {
+            output.push(TelemetryAnnotation::FrontBrakeLock {
+                abs_activation_count: self.abs_activation_count,
+                is_front_lock: false,
+            });
         }
 
         self.prev_brake = brake;
@@ -366,5 +366,64 @@ mod tests {
                 _ => prop_assert!(false, "Expected FrontBrakeLock annotation"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod slip_ratio_tests {
+    use super::*;
+    use crate::telemetry::{SessionInfo, WheelDynamics, test_wheels};
+
+    fn braking(front_slip: f32, rear_slip: f32, abs: bool) -> TelemetryData {
+        let slip = |s| WheelDynamics {
+            slip_ratio: Some(s),
+            ..Default::default()
+        };
+        TelemetryData {
+            brake: Some(0.9),
+            speed_mps: Some(40.0),
+            is_abs_active: Some(abs),
+            wheels: test_wheels(slip(front_slip), slip(rear_slip)),
+            ..Default::default()
+        }
+    }
+
+    fn run(points: &[TelemetryData]) -> Vec<TelemetryAnnotation> {
+        let mut analyzer = BrakeLockAnalyzer::new();
+        let session = SessionInfo::default();
+        points
+            .iter()
+            .flat_map(|p| analyzer.analyze(p, &session))
+            .collect()
+    }
+
+    #[test]
+    fn detects_front_lock_without_abs() {
+        let output = run(&[braking(-0.05, -0.05, false), braking(-0.8, -0.05, false)]);
+        assert_eq!(
+            output,
+            vec![TelemetryAnnotation::FrontBrakeLock {
+                abs_activation_count: 0,
+                is_front_lock: true
+            }]
+        );
+    }
+
+    #[test]
+    fn detects_rear_lock() {
+        let output = run(&[braking(-0.05, -0.05, false), braking(-0.05, -0.6, false)]);
+        assert!(matches!(
+            output.as_slice(),
+            [TelemetryAnnotation::RearBrakeLock {
+                is_rear_lock: true,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn abs_holding_peak_slip_is_not_a_lock() {
+        let output = run(&[braking(-0.1, -0.08, true), braking(-0.12, -0.1, true)]);
+        assert!(output.is_empty());
     }
 }

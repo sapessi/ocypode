@@ -20,6 +20,20 @@ pub trait TelemetryAnalyzer {
 
 Analyzers process telemetry data points and return annotations when they detect issues. These annotations are then aggregated by the Setup Assistant into findings.
 
+### Direct measurements (LMU)
+
+When the game reports per-wheel dynamics (`TelemetryData::wheels`, currently LMU), analyzers use them in place of the heuristics described below:
+
+| Analyzer | Direct signal | Threshold (`src/telemetry/mod.rs`) |
+| :---- | :---- | :---- |
+| Brake lock | A front or rear wheel's slip ratio while braking. ABS holding the tire at peak slip doesn't count. | `LOCK_SLIP_RATIO` = -0.25 |
+| Wheelspin | Rear-wheel slip ratio, or traction control intervening (`is_tc_active`, also set by ACC) | `SPIN_SLIP_RATIO` = 0.2 |
+| Scrub, entry oversteer, mid-corner | Which axle is sliding more (`grip_fract`, averaged per axle) | `MIN_AXLE_SLIDING_FRACT` = 0.3, `GRIP_BALANCE_THRESHOLD` = 0.2 |
+| Tire temperature | The tire's own optimal temperature ± 7.5 °C, instead of the generic 80–95 °C window | `OPTIMAL_TEMP_HALF_WINDOW` |
+| Bottoming out | Lowest ride height across the four wheels, at any point on the lap | `BOTTOMING_RIDE_HEIGHT_M` = 3 mm |
+
+Readings where all four wheels are exactly zero are treated as not reported, so the analyzer falls back to its heuristic. These thresholds are starting points and should be tuned against recorded LMU sessions (`ocypode live -o <file>`).
+
 ## Entry Oversteer Analyzer
 
 **Purpose**: Detects when the rear slides out during braking and turn-in.

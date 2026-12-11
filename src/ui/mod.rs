@@ -92,6 +92,7 @@ impl<'i> DefaultAlert<'i> {
                     cur_gear: _,
                     cur_rpm_increase: _,
                     is_wheelspin,
+                    ..
                 } => {
                     if *is_wheelspin {
                         traction_image = egui::include_image!("../../assets/wheelspin-red.png");
@@ -197,6 +198,7 @@ impl Alert for ScrubSlipAlert {
                     avg_yaw_rate_change: _,
                     cur_yaw_rate_change: _,
                     is_scrubbing,
+                    ..
                 } => {
                     self.is_scrub = *is_scrubbing;
                     self.alert_start_time = SystemTime::now();

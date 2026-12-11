@@ -8,9 +8,12 @@
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use simetry::le_mans_ultimate::Vec3;
+use simetry::le_mans_ultimate::{Vec3, VehicleTelemetry, WheelTelemetry};
 
-use super::TireInfo;
+use super::{AdjustableSetting, CarSettings, TireInfo, WheelDynamics};
+
+/// Below this ground speed (m/s) slip ratios are too noisy to be meaningful.
+const MIN_SLIP_RATIO_SPEED_MPS: f64 = 3.0;
 
 /// Absolute zero offset used to convert LMU's Kelvin temperatures to Celsius.
 const KELVIN_TO_CELSIUS: f64 = 273.15;
@@ -66,6 +69,56 @@ pub(crate) fn tire_info(surface_k: [f64; 3], inner_layer_k: [f64; 3]) -> TireInf
         left_surface_temp: c(surface_k[0]),
         middle_surface_temp: c(surface_k[1]),
         right_surface_temp: c(surface_k[2]),
+    }
+}
+
+/// Longitudinal slip ratio from wheel rotation and ground speed at the contact patch.
+///
+/// Uses magnitudes, since rFactor 2 reports forward rotation and velocity as negative values.
+/// Returns `None` at low speed or when the tire radius is unknown.
+pub(crate) fn slip_ratio(rotation_rps: f64, radius_cm: u8, ground_vel_mps: f64) -> Option<f32> {
+    let ground = ground_vel_mps.abs();
+    if radius_cm == 0 || ground < MIN_SLIP_RATIO_SPEED_MPS {
+        return None;
+    }
+    let wheel_surface_speed = rotation_rps.abs() * f64::from(radius_cm) / 100.0;
+    Some(((wheel_surface_speed - ground) / ground) as f32)
+}
+
+/// Per-wheel dynamics from LMU's wheel telemetry.
+pub(crate) fn wheel_dynamics(wheel: &WheelTelemetry) -> WheelDynamics {
+    WheelDynamics {
+        slip_ratio: slip_ratio(
+            wheel.rotation,
+            wheel.static_undeflected_radius,
+            wheel.longitudinal_ground_vel,
+        ),
+        grip_fract: Some(wheel.grip_fract.clamp(0.0, 1.0) as f32),
+        ride_height_m: Some(wheel.ride_height as f32),
+        optimal_temp_c: (wheel.optimal_temp > 0.0).then_some(wheel.optimal_temp),
+    }
+}
+
+/// An LMU in-car setting; a maximum of 0 means the car doesn't have it.
+fn setting(value: u8, max: u8) -> Option<AdjustableSetting> {
+    Some(AdjustableSetting {
+        value,
+        max: Some(max),
+    })
+}
+
+/// Driver aids and in-car adjustable settings from LMU's vehicle telemetry.
+pub(crate) fn car_settings(t: &VehicleTelemetry) -> CarSettings {
+    CarSettings {
+        tc: setting(t.tc, t.tc_max),
+        tc_slip: setting(t.tc_slip, t.tc_slip_max),
+        tc_cut: setting(t.tc_cut, t.tc_cut_max),
+        abs: setting(t.abs, t.abs_max),
+        brake_migration: setting(t.migration, t.migration_max),
+        front_anti_roll_bar: setting(t.front_anti_sway, t.front_anti_sway_max),
+        rear_anti_roll_bar: setting(t.rear_anti_sway, t.rear_anti_sway_max),
+        // LMU reports the fraction of braking on the rear axle
+        front_brake_bias_pct: (t.rear_brake_bias > 0.0).then_some((1.0 - t.rear_brake_bias) as f32),
     }
 }
 
@@ -210,6 +263,9 @@ impl super::TelemetryData {
             rf_tire_info: wheel_info(1),
             lr_tire_info: wheel_info(2),
             rr_tire_info: wheel_info(3),
+            is_tc_active: telemetry.map(|t| t.tc_active),
+            wheels: telemetry.map(|t| t.wheels.each_ref().map(wheel_dynamics)),
+            car_settings: telemetry.map(car_settings),
             annotations: Vec::new(),
         }
     }
@@ -272,6 +328,22 @@ mod tests {
         assert_close(y, 0.0);
         assert_close(z, 0.0);
         assert_close(((x * x + y * y + z * z) as f64).sqrt() as f32, 50.0);
+    }
+
+    #[test]
+    fn slip_ratio_detects_lock_and_spin() {
+        // 0.33 m radius at 30 m/s rolls at ~90.9 rad/s
+        assert!(slip_ratio(-90.9, 33, -30.0).unwrap().abs() < 0.01);
+        assert_close(slip_ratio(0.0, 33, -30.0).unwrap(), -1.0);
+        assert!(slip_ratio(-120.0, 33, -30.0).unwrap() > 0.3);
+        assert!(
+            slip_ratio(-10.0, 33, -1.0).is_none(),
+            "ignored at low speed"
+        );
+        assert!(
+            slip_ratio(-90.9, 0, -30.0).is_none(),
+            "ignored without a radius"
+        );
     }
 
     #[test]

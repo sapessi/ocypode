@@ -78,7 +78,28 @@ All fields use explicit unit suffixes for clarity:
 | `rf_tire_info` | `Option<TireInfo>` | Right front tire information |
 | `lr_tire_info` | `Option<TireInfo>` | Left rear tire information |
 | `rr_tire_info` | `Option<TireInfo>` | Right rear tire information |
+| `is_tc_active` | `Option<bool>` | Whether traction control is currently intervening |
+| `wheels` | `Option<[WheelDynamics; 4]>` | Per-wheel dynamics measured by the game, ordered front-left, front-right, rear-left, rear-right |
+| `car_settings` | `Option<CarSettings>` | Driver aids and in-car adjustable settings currently selected |
 | `annotations` | `Vec<TelemetryAnnotation>` | Analyzer-generated annotations |
+
+`is_tc_active`, `wheels` and `car_settings` were added later. Files recorded before them still load, because missing fields default to `null`.
+
+**WheelDynamics Structure** (every field may be `null`):
+```json
+{
+  "slip_ratio": -0.03,
+  "grip_fract": 0.12,
+  "ride_height_m": 0.031,
+  "optimal_temp_c": 85.0
+}
+```
+- `slip_ratio`: longitudinal slip, where -1.0 is locked, 0.0 is rolling freely and values above 0.0 mean the wheel is spinning
+- `grip_fract`: approximate fraction of the contact patch that is sliding (0.0 to 1.0)
+- `ride_height_m`: ride height at the wheel in meters
+- `optimal_temp_c`: the tire's optimal operating temperature in Celsius
+
+**CarSettings Structure:** `tc`, `tc_slip`, `tc_cut`, `abs`, `brake_migration`, `front_anti_roll_bar` and `rear_anti_roll_bar` are `{"value": 3, "max": 10}` or `null`. A `max` of `0` means the car doesn't have that setting, and `max` is `null` when the game doesn't report it. `front_brake_bias_pct` is the front brake bias (0.0 to 1.0).
 
 **TireInfo Structure:**
 ```json
@@ -292,7 +313,14 @@ Some telemetry fields are only available from specific racing simulations:
 - World velocity vectors (`world_velocity_x`, `world_velocity_y`, `world_velocity_z`) from local velocity
 - Track position percentage (`track_position_pct`) from normalized car position
 
+**LMU-specific fields:**
+- `wheels`: slip ratio (computed from wheel rotation, tire radius and ground speed), sliding fraction, ride height and optimal tire temperature
+- `car_settings`: TC, TC Slip, TC Cut, ABS, brake migration, anti-roll bars and brake bias
+- `is_tc_active`
+
 **ACC-specific limitations:**
+- `wheels` is not populated: ACC's slip ratio uses undocumented scaling
+- `car_settings` only includes the TC, TC Cut and ABS levels, without their maximums
 - GPS coordinates are not available (set to `null`)
 - Absolute lap distance is not available (set to `null`)
 - Track sector information is not available (set to `null`)
